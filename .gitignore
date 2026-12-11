@@ -2,6 +2,11 @@
 /target/
 build/
 dist/
+
+# Yaci devnet runtime artifacts (logs, CLI history) from `just dev` / `just test`
+devnet/.yaci-devnet.log
+devnet/logs/
+devnet/yaci-cli.history
 # Generated code (e.g. blueprint bundled into the off-chain library)
 *.generated.ts
 
@@ -23,3 +28,7 @@ off-chain/.env
 # OS
 .DS_Store
 Thumbs.db
+
+# Internal planning docs — not for the public repo
+/TRICKLE_PLAN.md
+/spec/recon.md
