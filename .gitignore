@@ -32,3 +32,4 @@ Thumbs.db
 # Internal planning docs — not for the public repo
 /TRICKLE_PLAN.md
 /spec/recon.md
+/spec/trickle.md
