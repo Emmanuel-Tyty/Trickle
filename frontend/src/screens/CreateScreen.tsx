@@ -169,7 +169,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
   if (!wallet.address) {
     return (
       <section aria-labelledby="create-heading">
-        <h2 id="create-heading" className="font-display text-xl font-medium">
+        <h2 id="create-heading" className="font-display text-2xl font-medium">
           Create
         </h2>
         <p className="mt-3 max-w-[60ch] text-text-muted">Connect a wallet to create streams.</p>
@@ -180,7 +180,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
   if (wallet.networkOk === false) {
     return (
       <section aria-labelledby="create-heading">
-        <h2 id="create-heading" className="font-display text-xl font-medium">
+        <h2 id="create-heading" className="font-display text-2xl font-medium">
           Create
         </h2>
         <p className="mt-3 max-w-[60ch] text-danger">
@@ -192,7 +192,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
 
   return (
     <section aria-labelledby="create-heading">
-      <h2 id="create-heading" className="font-display text-xl font-medium">
+      <h2 id="create-heading" className="font-display text-2xl font-medium">
         Create
       </h2>
       <p className="mt-2 max-w-[60ch] text-text-muted">
@@ -222,7 +222,14 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
       </div>
 
       <div className="mt-6 overflow-x-auto">
-        <table className="w-full min-w-[720px] border-collapse text-sm">
+        <table className="w-full min-w-205 table-fixed border-collapse text-sm">
+          <colgroup>
+            <col className="w-[38%]" />
+            <col className="w-40" />
+            <col className="w-47.5" />
+            <col className="w-47.5" />
+            <col className="w-11" />
+          </colgroup>
           <thead>
             <tr className="border-b border-line text-left text-text-muted">
               <th className="py-2 pr-3 font-medium">Recipient</th>
@@ -265,7 +272,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
                       min={1}
                       value={row.lovelace}
                       onChange={(e) => updateRow(i, { lovelace: e.target.value })}
-                      className="w-32 rounded-sm border border-line bg-surface px-2 py-1.5 font-mono text-xs tabular-nums focus-visible:outline-2 focus-visible:outline-accent"
+                      className="w-full rounded-sm border border-line bg-surface px-2 py-1.5 font-mono text-xs tabular-nums focus-visible:outline-2 focus-visible:outline-accent"
                     />
                   </td>
                   <td className="py-2 pr-3">
@@ -277,7 +284,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
                       type="datetime-local"
                       value={row.startTime}
                       onChange={(e) => updateRow(i, { startTime: e.target.value })}
-                      className="rounded-sm border border-line bg-surface px-2 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-accent"
+                      className="w-full rounded-sm border border-line bg-surface px-2 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-accent"
                     />
                   </td>
                   <td className="py-2 pr-3">
@@ -289,7 +296,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
                       type="datetime-local"
                       value={row.endTime}
                       onChange={(e) => updateRow(i, { endTime: e.target.value })}
-                      className="rounded-sm border border-line bg-surface px-2 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-accent"
+                      className="w-full rounded-sm border border-line bg-surface px-2 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-accent"
                     />
                   </td>
                   <td className="py-2">

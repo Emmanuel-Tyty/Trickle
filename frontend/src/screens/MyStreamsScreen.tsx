@@ -109,7 +109,7 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
   if (!wallet.address) {
     return (
       <section aria-labelledby="mine-heading">
-        <h2 id="mine-heading" className="font-display text-xl font-medium">
+        <h2 id="mine-heading" className="font-display text-2xl font-medium">
           My streams
         </h2>
         <p className="mt-3 max-w-[60ch] text-text-muted">
@@ -122,7 +122,7 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
   if (wallet.networkOk === false) {
     return (
       <section aria-labelledby="mine-heading">
-        <h2 id="mine-heading" className="font-display text-xl font-medium">
+        <h2 id="mine-heading" className="font-display text-2xl font-medium">
           My streams
         </h2>
         <p className="mt-3 max-w-[60ch] text-danger">
@@ -134,7 +134,7 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
 
   return (
     <section aria-labelledby="mine-heading">
-      <h2 id="mine-heading" className="font-display text-xl font-medium">
+      <h2 id="mine-heading" className="font-display text-2xl font-medium">
         My streams
       </h2>
       <p className="mt-2 max-w-[60ch] text-text-muted">
@@ -166,7 +166,7 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
                   {recoverable ? "recoverable" : now >= stream.datum.endTime ? "fully vested" : "vesting"}
                 </p>
               </div>
-              <p className="mt-2 font-display text-2xl">
+              <p className="mt-2 font-display text-3xl">
                 {formatAda(vested)}{" "}
                 <span className="text-base text-text-muted">/ {formatAda(stream.lovelaceTotal)} ADA vested</span>
               </p>

@@ -129,7 +129,7 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
   if (!wallet.address) {
     return (
       <section aria-labelledby="claim-heading">
-        <h2 id="claim-heading" className="font-display text-xl font-medium">
+        <h2 id="claim-heading" className="font-display text-2xl font-medium">
           Claim
         </h2>
         <p className="mt-3 max-w-[60ch] text-text-muted">
@@ -142,7 +142,7 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
   if (wallet.networkOk === false) {
     return (
       <section aria-labelledby="claim-heading">
-        <h2 id="claim-heading" className="font-display text-xl font-medium">
+        <h2 id="claim-heading" className="font-display text-2xl font-medium">
           Claim
         </h2>
         <p className="mt-3 max-w-[60ch] text-danger">
@@ -154,7 +154,7 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
 
   return (
     <section aria-labelledby="claim-heading">
-      <h2 id="claim-heading" className="font-display text-xl font-medium">
+      <h2 id="claim-heading" className="font-display text-2xl font-medium">
         Claim
       </h2>
       <p className="mt-2 max-w-[60ch] text-text-muted">
@@ -198,7 +198,7 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
                   {fullyVested ? "fully vested" : `ends in ${timeLeft(stream.datum.endTime - now)}`}
                 </p>
               </div>
-              <p className="mt-2 font-display text-2xl">
+              <p className="mt-2 font-display text-3xl">
                 {formatAda(vestedAda)} <span className="text-base text-text-muted">/ {formatAda(totalAda)} ADA vested</span>
               </p>
               <div className="mt-4 flex items-center gap-3">

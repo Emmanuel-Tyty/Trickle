@@ -23,7 +23,7 @@ export default function App() {
       <header className="border-b border-line bg-surface">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-6 px-6 py-5">
           <div className="flex items-baseline gap-3">
-            <h1 className="font-display text-2xl font-medium">Trickle</h1>
+            <h1 className="font-display text-3xl font-medium">Trickle</h1>
             <p className="hidden text-sm text-text-muted sm:block">
               streams you can trade
             </p>
