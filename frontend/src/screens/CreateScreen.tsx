@@ -1,10 +1,13 @@
 import { useCallback, useRef, useState } from "react";
 import Papa from "papaparse";
+import { useQueryClient } from "@tanstack/react-query";
 import { deserializeAddress, TxBuilder } from "@meshsdk/core";
-import { createStreamsParts, type StreamRow } from "trickle-off-chain";
+import { createStreamsParts, deriveSid, seedRef, type StreamRow } from "trickle-off-chain";
 
-import { createAppProvider, NETWORK } from "../config.js";
+import { createAppProvider, NETWORK, NETWORK_ID } from "../config.js";
 import { resolveClaimNetwork } from "../network.js";
+import { recordPending } from "../pendingActions.js";
+import { queryKeys } from "../queries.js";
 import type { WalletState } from "../wallet.js";
 
 /**
@@ -87,6 +90,7 @@ function chunk<T>(items: T[], size: number): T[][] {
 }
 
 export function CreateScreen({ wallet }: { wallet: WalletState }) {
+  const queryClient = useQueryClient();
   const [rows, setRows] = useState<DraftRow[]>([emptyRow()]);
   const [submitting, setSubmitting] = useState(false);
   const [batches, setBatches] = useState<BatchStatus[]>([]);
@@ -152,6 +156,25 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
         const signed = await wallet.wallet.signTx(built.tx);
         const txHash = await wallet.wallet.submitTx(signed);
         setBatches((bs) => bs.map((b) => (b.index === i ? { ...b, status: "submitted", txHash } : b)));
+
+        // Record each of this batch's streams as "pending" immediately —
+        // the whole point is not waiting on the indexer to find out a
+        // stream you just created actually exists (My Streams merges this
+        // in instantly instead of a slow from-scratch rescan).
+        const ref = seedRef(seed);
+        streamRows.forEach((row, rowIndex) => {
+          const sid = deriveSid(ref, rowIndex);
+          const lovelaceTotal = row.vesting.find((a) => a.policyId === "")?.total ?? 0n;
+          recordPending(lockerPubKeyHash, {
+            kind: "create",
+            sid,
+            txHash,
+            submittedAt: Date.now(),
+            lovelaceTotal,
+            recipientAddress: row.recipientAddress,
+          });
+        });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.myStreamSids(NETWORK_ID) });
       } catch (e) {
         setBatches((bs) =>
           bs.map((b) =>

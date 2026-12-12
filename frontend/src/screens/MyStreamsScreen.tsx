@@ -1,110 +1,94 @@
-import { useCallback, useEffect, useState } from "react";
-import type { UTxO } from "@meshsdk/core";
+import { useEffect, useState } from "react";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { deserializeAddress, TxBuilder } from "@meshsdk/core";
-import { slotStart, vestedQuantity, type VestingDatum } from "@contracts-library/meshjs";
-import {
-  authenticStreamUtxos,
-  decodeVestingDatum,
-  recoverStreamParts,
-  trickleScriptHash,
-} from "trickle-off-chain";
+import { slotStart, vestedQuantity } from "@contracts-library/meshjs";
+import { recoverStreamParts } from "trickle-off-chain";
 
 import { createAppProvider, koiosBaseUrl, NETWORK, NETWORK_ID } from "../config.js";
 import { resolveClaimNetwork } from "../network.js";
+import { activePending, clearPending, recordPending } from "../pendingActions.js";
+import { canonicalStreamQueryOptions, myStreamSidsQueryOptions } from "../queries.js";
 import type { WalletState } from "../wallet.js";
-
-type MyStream = {
-  sid: string;
-  datum: VestingDatum;
-  lovelaceTotal: bigint;
-  vestingUtxo: UTxO;
-};
 
 function formatAda(lovelace: bigint): string {
   return (Number(lovelace) / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
 export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
-  const [streams, setStreams] = useState<MyStream[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string>();
-  const [recovering, setRecovering] = useState<Record<string, "pending" | "done" | string>>({});
+  const queryClient = useQueryClient();
   const [now, setNow] = useState(Date.now());
+  const [recovering, setRecovering] = useState<Record<string, "pending" | "done" | string>>({});
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
 
-  const load = useCallback(async () => {
-    if (!wallet.wallet || !wallet.address) return;
-    setLoading(true);
-    setError(undefined);
-    try {
-      const provider = createAppProvider();
-      const base = koiosBaseUrl();
-      if (!base) throw new Error("Only Koios is supported for reading streams right now.");
+  const myPkh = wallet.address ? deserializeAddress(wallet.address).pubKeyHash : undefined;
+  const provider = createAppProvider();
+  const base = koiosBaseUrl();
 
-      const { pubKeyHash: myPkh } = deserializeAddress(wallet.address);
+  const sidsQuery = useQuery({
+    ...myStreamSidsQueryOptions(provider, NETWORK_ID),
+    enabled: !!wallet.address && !!base,
+  });
 
-      const h = trickleScriptHash();
-      const collection = await provider.fetchCollectionAssets(h);
-      const sids = collection.assets
-        .map((a: { unit: string }) => a.unit)
-        .filter((unit: string) => unit.startsWith(h) && unit.length === h.length + 56)
-        .map((unit: string) => unit.slice(h.length));
+  const canonicalQueries = useQueries({
+    queries: (sidsQuery.data ?? []).map((sid) => ({
+      ...canonicalStreamQueryOptions(provider, base ?? "", sid, NETWORK_ID),
+      enabled: !!base,
+    })),
+  });
 
-      const mine: MyStream[] = [];
-      for (const sid of sids) {
-        const result = await authenticStreamUtxos(provider, base, sid, NETWORK_ID);
-        if (result.status !== "ok" || result.utxos.length === 0) continue;
-        const datum = decodeVestingDatum(result.canonicalDatumCbor);
-        if (datum.locker.kind !== "key" || datum.locker.hash !== myPkh) continue;
-        const lovelaceAsset = datum.vesting.find((a) => a.policyId === "");
-        mine.push({
-          sid,
-          datum,
-          lovelaceTotal: lovelaceAsset?.total ?? 0n,
-          vestingUtxo: result.utxos[0]!,
-        });
-      }
-      setStreams(mine);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not load your streams.");
-    } finally {
-      setLoading(false);
-    }
-  }, [wallet.wallet, wallet.address]);
+  const myStreams = canonicalQueries
+    .map((q) => q.data)
+    .filter((d): d is Extract<NonNullable<typeof d>, { status: "ok" }> => d?.status === "ok")
+    .filter((d) => d.datum.locker.kind === "key" && d.datum.locker.hash === myPkh)
+    .map((d) => ({
+      sid: d.sid,
+      datum: d.datum,
+      vestingUtxo: d.vestingUtxo,
+      lovelaceTotal: d.datum.vesting.find((a) => a.policyId === "")?.total ?? 0n,
+    }));
 
+  const confirmedSids = new Set(myStreams.map((s) => s.sid));
+  const pending = myPkh
+    ? activePending(myPkh).filter((a) => a.kind === "create" && !confirmedSids.has(a.sid))
+    : [];
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!myPkh) return;
+    for (const sid of confirmedSids) clearPending(myPkh, sid);
+  }, [myPkh, canonicalQueries.length, confirmedSids.size]);
 
-  const recover = useCallback(
-    async (stream: MyStream) => {
-      if (!wallet.wallet) return;
-      setRecovering((s) => ({ ...s, [stream.sid]: "pending" }));
-      try {
-        const provider = createAppProvider();
-        const network = await resolveClaimNetwork();
-        const builder = new TxBuilder({ network, provider });
-        const validFrom = slotStart(builder, Date.now() - 60_000);
-        const built = await builder.build(
-          recoverStreamParts({ vestingUtxo: stream.vestingUtxo, datum: stream.datum, validFrom }),
-          { payer: wallet.wallet },
-        );
-        const signed = await wallet.wallet.signTx(built.tx);
-        await wallet.wallet.submitTx(signed);
-        setRecovering((s) => ({ ...s, [stream.sid]: "done" }));
-      } catch (e) {
-        setRecovering((s) => ({
-          ...s,
-          [stream.sid]: e instanceof Error ? e.message : "Recovery failed.",
-        }));
-      }
+  const recover = useMutation({
+    mutationFn: async (stream: (typeof myStreams)[number]) => {
+      if (!wallet.wallet) throw new Error("No wallet connected.");
+      const network = await resolveClaimNetwork();
+      const builder = new TxBuilder({ network, provider });
+      const validFrom = slotStart(builder, Date.now() - 60_000);
+      const built = await builder.build(
+        recoverStreamParts({ vestingUtxo: stream.vestingUtxo, datum: stream.datum, validFrom }),
+        { payer: wallet.wallet },
+      );
+      const signed = await wallet.wallet.signTx(built.tx);
+      const txHash = await wallet.wallet.submitTx(signed);
+      return { sid: stream.sid, txHash };
     },
-    [wallet.wallet],
-  );
+    onMutate: (stream) => setRecovering((s) => ({ ...s, [stream.sid]: "pending" })),
+    onSuccess: ({ sid }) => {
+      setRecovering((s) => ({ ...s, [sid]: "done" }));
+      if (myPkh) recordPending(myPkh, { kind: "recover", sid, txHash: "", submittedAt: Date.now() });
+      void queryClient.invalidateQueries({ queryKey: ["canonicalStream", NETWORK_ID, sid] });
+    },
+    onError: (e, stream) =>
+      setRecovering((s) => ({
+        ...s,
+        [stream.sid]: e instanceof Error ? e.message : "Recovery failed.",
+      })),
+  });
+
+  const loading = sidsQuery.isLoading || canonicalQueries.some((q) => q.isLoading);
+  const error = sidsQuery.error instanceof Error ? sidsQuery.error.message : undefined;
 
   if (!wallet.address) {
     return (
@@ -137,29 +121,48 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
       <h2 id="mine-heading" className="font-display text-2xl font-medium">
         My streams
       </h2>
-      <p className="mt-2 max-w-[60ch] text-text-muted">
-        Streams you created. Recover what&rsquo;s left once a stream&rsquo;s recovery time has passed.
-      </p>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-[60ch] text-text-muted">
+          Streams you created. Recover what&rsquo;s left once a stream&rsquo;s recovery time has passed.
+        </p>
+        <button
+          type="button"
+          onClick={() => void sidsQuery.refetch()}
+          disabled={sidsQuery.isFetching}
+          className="cursor-pointer rounded-sm border border-line px-3 py-1.5 text-sm font-medium transition-colors duration-150 hover:bg-bg disabled:cursor-default disabled:opacity-60"
+        >
+          {sidsQuery.isFetching ? "Refreshing…" : "Refresh"}
+        </button>
+      </div>
 
-      {loading && <p className="mt-6 text-sm text-text-muted">Looking through every Trickle receipt…</p>}
-      {error && (
-        <p className="mt-6 rounded-sm bg-danger px-4 py-3 text-sm text-white">{error}</p>
+      {loading && myStreams.length === 0 && pending.length === 0 && (
+        <p className="mt-6 text-sm text-text-muted">Looking through every Trickle receipt…</p>
       )}
-      {!loading && !error && streams.length === 0 && (
+      {error && <p className="mt-6 rounded-sm bg-danger px-4 py-3 text-sm text-white">{error}</p>}
+      {!loading && !error && myStreams.length === 0 && pending.length === 0 && (
         <p className="mt-6 text-sm text-text-muted">You haven&rsquo;t created any streams yet.</p>
       )}
 
       <ul className="mt-6 flex flex-col gap-4">
-        {streams.map((stream) => {
+        {pending.map((p) => (
+          <li key={p.sid} className="rounded-lg border border-line bg-surface p-6 opacity-70">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <p className="font-mono text-sm text-text-muted">{p.sid.slice(0, 10)}…</p>
+              <p className="text-sm text-text-muted">pending…</p>
+            </div>
+            <p className="mt-2 font-display text-3xl">
+              {p.kind === "create" ? formatAda(p.lovelaceTotal) : "—"}{" "}
+              <span className="text-base text-text-muted">just submitted, confirming on-chain</span>
+            </p>
+          </li>
+        ))}
+        {myStreams.map((stream) => {
           const vested = vestedQuantity(stream.lovelaceTotal, stream.datum.startTime, stream.datum.endTime, now);
           const recoverable = now > stream.datum.recoveryTime;
           const recState = recovering[stream.sid];
 
           return (
-            <li
-              key={stream.sid}
-              className="rounded-lg border border-line bg-surface p-6"
-            >
+            <li key={stream.sid} className="rounded-lg border border-line bg-surface p-6">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <p className="font-mono text-sm text-text-muted">{stream.sid.slice(0, 10)}…</p>
                 <p className="text-sm text-text-muted">
@@ -175,7 +178,7 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
                   <button
                     type="button"
                     disabled={recState === "pending" || recState === "done"}
-                    onClick={() => void recover(stream)}
+                    onClick={() => recover.mutate(stream)}
                     className="cursor-pointer rounded-sm bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong disabled:cursor-default disabled:opacity-60"
                   >
                     {recState === "pending" ? "Recovering…" : recState === "done" ? "Recovered" : "Recover remainder"}

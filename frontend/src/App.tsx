@@ -1,5 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 
+import { createAppProvider, koiosBaseUrl, NETWORK_ID } from "./config.js";
+import { prefetchWalletData } from "./queries.js";
 import { ClaimScreen } from "./screens/ClaimScreen.js";
 import { CreateScreen } from "./screens/CreateScreen.js";
 import { MyStreamsScreen } from "./screens/MyStreamsScreen.js";
@@ -17,6 +20,17 @@ const TABS: { id: Tab; label: string }[] = [
 export default function App() {
   const [tab, setTab] = useState<Tab>("claim");
   const wallet = useWallet();
+  const queryClient = useQueryClient();
+
+  // Pull everything this wallet needs the moment it connects — not lazily,
+  // only once a given tab happens to mount — so switching tabs afterward
+  // shows data immediately. Both list queries' own `refetchInterval` keeps
+  // things live from here on; this just gets the first round going early.
+  useEffect(() => {
+    if (!wallet.wallet || !wallet.address) return;
+    const base = koiosBaseUrl();
+    void prefetchWalletData(queryClient, createAppProvider(), wallet.wallet, wallet.address, base, NETWORK_ID);
+  }, [wallet.wallet, wallet.address, queryClient]);
 
   return (
     <div className="min-h-screen">

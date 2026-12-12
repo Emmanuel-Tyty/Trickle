@@ -5,6 +5,8 @@ import { NETWORK_ID } from "./config.js";
 
 export type InstalledWallet = { id: string; name: string; icon: string };
 
+const LAST_WALLET_KEY = "trickle.lastWalletId";
+
 export type WalletState = {
   installed: InstalledWallet[];
   wallet: BrowserWallet | undefined;
@@ -25,10 +27,6 @@ export function useWallet(): WalletState {
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string>();
 
-  useEffect(() => {
-    setInstalled(BrowserWallet.getInstalledWallets());
-  }, []);
-
   const connect = useCallback(async (walletId: string) => {
     setConnecting(true);
     setError(undefined);
@@ -41,17 +39,34 @@ export function useWallet(): WalletState {
       setWallet(w);
       setAddress(changeAddress);
       setNetworkOk(networkId === NETWORK_ID);
+      localStorage.setItem(LAST_WALLET_KEY, walletId);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not connect to that wallet.");
+      localStorage.removeItem(LAST_WALLET_KEY);
     } finally {
       setConnecting(false);
     }
+  }, []);
+
+  useEffect(() => {
+    const list = BrowserWallet.getInstalledWallets();
+    setInstalled(list);
+
+    // Re-enabling a CIP-30 wallet after the page already has permission is
+    // silent (no extension popup) — so reconnect automatically on load
+    // instead of making every reload ask again.
+    const lastWalletId = localStorage.getItem(LAST_WALLET_KEY);
+    if (lastWalletId && list.some((w) => w.id === lastWalletId)) {
+      void connect(lastWalletId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const disconnect = useCallback(() => {
     setWallet(undefined);
     setAddress(undefined);
     setNetworkOk(undefined);
+    localStorage.removeItem(LAST_WALLET_KEY);
   }, []);
 
   return { installed, wallet, address, networkOk, connecting, error, connect, disconnect };

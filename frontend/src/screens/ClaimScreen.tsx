@@ -1,24 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
-import type { UTxO } from "@meshsdk/core";
-import { TxBuilder } from "@meshsdk/core";
-import { slotStart, vestedQuantity, type VestingDatum } from "@contracts-library/meshjs";
-import {
-  authenticStreamUtxos,
-  claimStreamParts,
-  decodeVestingDatum,
-  trickleScriptHash,
-} from "trickle-off-chain";
+import { useEffect, useState } from "react";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { deserializeAddress, TxBuilder } from "@meshsdk/core";
+import { slotStart, vestedQuantity } from "@contracts-library/meshjs";
+import { claimStreamParts, trickleScriptHash } from "trickle-off-chain";
 
 import { createAppProvider, koiosBaseUrl, NETWORK, NETWORK_ID } from "../config.js";
 import { resolveClaimNetwork } from "../network.js";
+import { recordPending } from "../pendingActions.js";
+import { canonicalStreamQueryOptions, claimableReceiptUnitsQueryOptions } from "../queries.js";
 import type { WalletState } from "../wallet.js";
-
-type ClaimableStream = {
-  sid: string;
-  datum: VestingDatum;
-  vestingUtxo: UTxO;
-  receiptUtxo: UTxO;
-};
 
 type RowStatus = "idle" | "claiming" | "claimed" | "error";
 
@@ -35,96 +25,81 @@ function timeLeft(ms: number): string {
 }
 
 export function ClaimScreen({ wallet }: { wallet: WalletState }) {
-  const [streams, setStreams] = useState<ClaimableStream[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string>();
+  const queryClient = useQueryClient();
+  const [now, setNow] = useState(Date.now());
   const [rowStatus, setRowStatus] = useState<Record<string, { status: RowStatus; message?: string; txHash?: string }>>(
     {},
   );
-  const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
 
-  const load = useCallback(async () => {
-    if (!wallet.wallet) return;
-    setLoading(true);
-    setLoadError(undefined);
-    try {
-      const provider = createAppProvider();
-      const base = koiosBaseUrl();
-      if (!base) throw new Error("Only Koios is supported for reading streams right now.");
+  const provider = createAppProvider();
+  const base = koiosBaseUrl();
 
-      const balance = await wallet.wallet.getBalance();
+  const unitsQuery = useQuery({
+    ...claimableReceiptUnitsQueryOptions(() => wallet.wallet!.getBalance(), wallet.address ?? "", NETWORK_ID),
+    enabled: !!wallet.wallet && !!wallet.address && !!base,
+  });
+
+  const canonicalQueries = useQueries({
+    queries: (unitsQuery.data ?? []).map((sid) => ({
+      ...canonicalStreamQueryOptions(provider, base ?? "", sid, NETWORK_ID),
+      enabled: !!base,
+    })),
+  });
+
+  const streams = canonicalQueries
+    .map((q) => q.data)
+    .filter((d): d is Extract<NonNullable<typeof d>, { status: "ok" }> => d?.status === "ok");
+
+  const claim = useMutation({
+    mutationFn: async (stream: (typeof streams)[number]) => {
+      if (!wallet.wallet) throw new Error("No wallet connected.");
       const h = trickleScriptHash();
-      const sids = balance
-        .map((a) => a.unit)
-        .filter((unit) => unit.startsWith(h) && unit.length === h.length + 56)
-        .map((unit) => unit.slice(h.length));
+      const receiptUnit = h + stream.sid;
+      const utxos = await wallet.wallet.getUtxos();
+      const receiptUtxo = utxos.find((u) => u.output.amount.some((a) => a.unit === receiptUnit));
+      if (!receiptUtxo) throw new Error("This wallet no longer holds the receipt.");
 
-      const found: ClaimableStream[] = [];
-      for (const sid of sids) {
-        const result = await authenticStreamUtxos(provider, base, sid, NETWORK_ID);
-        if (result.status !== "ok" || result.utxos.length === 0) continue;
-        const datum = decodeVestingDatum(result.canonicalDatumCbor);
-        const utxos = await wallet.wallet.getUtxos();
-        const receiptUnit = h + sid;
-        const receiptUtxo = utxos.find((u) =>
-          u.output.amount.some((a) => a.unit === receiptUnit),
-        );
-        if (!receiptUtxo) continue;
-        found.push({ sid, datum, vestingUtxo: result.utxos[0]!, receiptUtxo });
-      }
-      setStreams(found);
-    } catch (e) {
-      setLoadError(e instanceof Error ? e.message : "Could not load your streams.");
-    } finally {
-      setLoading(false);
-    }
-  }, [wallet.wallet]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const claim = useCallback(
-    async (stream: ClaimableStream) => {
-      if (!wallet.wallet) return;
-      setRowStatus((s) => ({ ...s, [stream.sid]: { status: "claiming" } }));
-      try {
-        const provider = createAppProvider();
-        const network = await resolveClaimNetwork();
-        const builder = new TxBuilder({ network, provider });
-        // A margin below the wall clock (spec §3.2) — submission latency and
-        // minor clock drift can otherwise push the lower bound ahead of the
-        // real chain tip by the time the tx lands.
-        const validFrom = slotStart(builder, Date.now() - 60_000);
-        const built = await builder.build(
-          claimStreamParts({
-            vestingUtxo: stream.vestingUtxo,
-            datum: stream.datum,
-            receiptUtxo: stream.receiptUtxo,
-            validFrom,
-          }),
-          { payer: wallet.wallet },
-        );
-        const signed = await wallet.wallet.signTx(built.tx);
-        const txHash = await wallet.wallet.submitTx(signed);
-        setRowStatus((s) => ({ ...s, [stream.sid]: { status: "claimed", txHash } }));
-      } catch (e) {
-        setRowStatus((s) => ({
-          ...s,
-          [stream.sid]: {
-            status: "error",
-            message: e instanceof Error ? e.message : "Claim failed.",
-          },
-        }));
-      }
+      const network = await resolveClaimNetwork();
+      const builder = new TxBuilder({ network, provider });
+      // A margin below the wall clock (spec §3.2) — submission latency and
+      // minor clock drift can otherwise push the lower bound ahead of the
+      // real chain tip by the time the tx lands.
+      const validFrom = slotStart(builder, Date.now() - 60_000);
+      const built = await builder.build(
+        claimStreamParts({ vestingUtxo: stream.vestingUtxo, datum: stream.datum, receiptUtxo, validFrom }),
+        { payer: wallet.wallet },
+      );
+      const signed = await wallet.wallet.signTx(built.tx);
+      const txHash = await wallet.wallet.submitTx(signed);
+      return { sid: stream.sid, txHash };
     },
-    [wallet.wallet],
-  );
+    onMutate: (stream) => setRowStatus((s) => ({ ...s, [stream.sid]: { status: "claiming" } })),
+    onSuccess: ({ sid, txHash }) => {
+      setRowStatus((s) => ({ ...s, [sid]: { status: "claimed", txHash } }));
+      if (wallet.address) {
+        recordPending(deserializeAddress(wallet.address).pubKeyHash, {
+          kind: "claim",
+          sid,
+          txHash,
+          submittedAt: Date.now(),
+        });
+      }
+      void queryClient.invalidateQueries({ queryKey: ["canonicalStream", NETWORK_ID, sid] });
+    },
+    onError: (e, stream) =>
+      setRowStatus((s) => ({
+        ...s,
+        [stream.sid]: { status: "error", message: e instanceof Error ? e.message : "Claim failed." },
+      })),
+  });
+
+  const loading = unitsQuery.isLoading || canonicalQueries.some((q) => q.isLoading);
+  const loadError = unitsQuery.error instanceof Error ? unitsQuery.error.message : undefined;
 
   if (!wallet.address) {
     return (
@@ -157,11 +132,23 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
       <h2 id="claim-heading" className="font-display text-2xl font-medium">
         Claim
       </h2>
-      <p className="mt-2 max-w-[60ch] text-text-muted">
-        Receipts in your wallet, and what&rsquo;s vested so far.
-      </p>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-[60ch] text-text-muted">
+          Receipts in your wallet, and what&rsquo;s vested so far.
+        </p>
+        <button
+          type="button"
+          onClick={() => void unitsQuery.refetch()}
+          disabled={unitsQuery.isFetching}
+          className="cursor-pointer rounded-sm border border-line px-3 py-1.5 text-sm font-medium transition-colors duration-150 hover:bg-bg disabled:cursor-default disabled:opacity-60"
+        >
+          {unitsQuery.isFetching ? "Refreshing…" : "Refresh"}
+        </button>
+      </div>
 
-      {loading && <p className="mt-6 text-sm text-text-muted">Looking for receipts…</p>}
+      {loading && streams.length === 0 && (
+        <p className="mt-6 text-sm text-text-muted">Looking for receipts…</p>
+      )}
       {loadError && (
         <p className="mt-6 rounded-[var(--radius-sm)] bg-danger px-4 py-3 text-sm text-white">
           {loadError}
@@ -175,13 +162,8 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
 
       <ul className="mt-6 flex flex-col gap-4">
         {streams.map((stream) => {
-          const vestedAda = vestedQuantity(
-            stream.datum.vesting.find((a: { policyId: string; total: bigint }) => a.policyId === "")?.total ?? 0n,
-            stream.datum.startTime,
-            stream.datum.endTime,
-            now,
-          );
-          const totalAda = stream.datum.vesting.find((a: { policyId: string; total: bigint }) => a.policyId === "")?.total ?? 0n;
+          const totalAda = stream.datum.vesting.find((a) => a.policyId === "")?.total ?? 0n;
+          const vestedAda = vestedQuantity(totalAda, stream.datum.startTime, stream.datum.endTime, now);
           const status = rowStatus[stream.sid]?.status ?? "idle";
           const fullyVested = now >= stream.datum.endTime;
 
@@ -205,7 +187,7 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
                 <button
                   type="button"
                   disabled={status === "claiming" || vestedAda === 0n}
-                  onClick={() => void claim(stream)}
+                  onClick={() => claim.mutate(stream)}
                   className="cursor-pointer rounded-[var(--radius-sm)] bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong disabled:cursor-default disabled:opacity-60"
                 >
                   {status === "claiming" ? "Claiming…" : fullyVested ? "Claim all" : "Claim vested"}
