@@ -7,7 +7,7 @@ import { createStreamsParts, deriveSid, seedRef, type StreamRow } from "trickle-
 import { createAppProvider, NETWORK, NETWORK_ID } from "../config.js";
 import { resolveClaimNetwork } from "../network.js";
 import { recordPending } from "../pendingActions.js";
-import { queryKeys } from "../queries.js";
+import { queryKeys, retryBuild } from "../queries.js";
 import type { WalletState } from "../wallet.js";
 
 /**
@@ -144,14 +144,16 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
       setBatches((bs) => bs.map((b) => (b.index === i ? { ...b, status: "submitting" } : b)));
       try {
         const builder = new TxBuilder({ network, provider });
-        const { utxos } = await builder.readPayer(wallet.wallet);
+        const { utxos } = await retryBuild(() => builder.readPayer(wallet.wallet!));
         const seed = utxos[0];
         if (!seed) throw new Error("No UTxOs available in your wallet.");
 
         const streamRows = batchGroups[i]!.map(toStreamRow);
-        const built = await builder.build(
-          createStreamsParts({ seed, lockerPubKeyHash, rows: streamRows }),
-          { payer: wallet.wallet },
+        const built = await retryBuild(() =>
+          builder.build(
+            createStreamsParts({ seed, lockerPubKeyHash, rows: streamRows }),
+            { payer: wallet.wallet! },
+          ),
         );
         const signed = await wallet.wallet.signTx(built.tx);
         const txHash = await wallet.wallet.submitTx(signed);

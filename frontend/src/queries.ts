@@ -11,11 +11,27 @@ import { authenticStreamUtxos, decodeVestingDatum, trickleScriptHash } from "tri
 import type { VestingDatum } from "@contracts-library/meshjs";
 
 import type { AppProvider } from "./config.js";
-import { CANONICAL_STALE_TIME, LIVE_REFETCH_INTERVAL } from "./queryClient.js";
+import { CANONICAL_STALE_TIME, LIVE_REFETCH_INTERVAL, pendingBackoffMs } from "./queryClient.js";
+import { throughBreaker } from "./koiosBreaker.js";
 
+/**
+ * Three real states, not two — "couldn't verify yet" (`pending`, genuinely
+ * transient: indexing lag right after creation, or a Koios hiccup) and
+ * "verified, but no UTxO left at the stream's address" (`spent`, meaning
+ * fully claimed or recovered — permanent, can never become "ok" again)
+ * used to both collapse into one `"unavailable"` status. That bug made a
+ * freshly created, perfectly valid stream get stuck invisible forever
+ * (one early lookup landed during indexing lag, got cached as
+ * "unavailable" with infinite staleTime right alongside the genuinely-
+ * permanent case) — confirmed directly. `"spent"` is also the
+ * authoritative, chain-confirmed "this was claimed/recovered" record,
+ * which is what should drive claimed-history display, not just the
+ * local-only pending-actions log (see pendingActions.ts).
+ */
 export type CanonicalStream =
   | { status: "ok"; sid: string; datum: VestingDatum; vestingUtxo: UTxO }
-  | { status: "unavailable"; sid: string };
+  | { status: "spent"; sid: string }
+  | { status: "pending"; sid: string };
 
 /**
  * Every unit `fetchCollectionAssets(h)` returns already belongs to policy
@@ -56,11 +72,12 @@ export const queryKeys = {
 /** Every sid ever minted under Trickle's policy (candidates for "my streams" — filtered by locker afterward). */
 export const myStreamSidsQueryOptions = (provider: AppProvider, networkId: 0 | 1) => ({
   queryKey: queryKeys.myStreamSids(networkId),
-  queryFn: async () => {
-    const h = trickleScriptHash();
-    const collection = await provider.fetchCollectionAssets(h);
-    return sidsFromCollectionUnits(collection.assets.map((a) => a.unit));
-  },
+  queryFn: () =>
+    throughBreaker(async () => {
+      const h = trickleScriptHash();
+      const collection = await provider.fetchCollectionAssets(h);
+      return sidsFromCollectionUnits(collection.assets.map((a) => a.unit));
+    }),
   staleTime: LIVE_REFETCH_INTERVAL,
   refetchInterval: LIVE_REFETCH_INTERVAL,
 });
@@ -72,10 +89,11 @@ export const claimableReceiptUnitsQueryOptions = (
   networkId: 0 | 1,
 ) => ({
   queryKey: queryKeys.claimableReceiptUnits(address, networkId),
-  queryFn: async () => {
-    const balance = await getBalance();
-    return sidsFromWalletUnits(balance.map((a) => a.unit));
-  },
+  queryFn: () =>
+    throughBreaker(async () => {
+      const balance = await getBalance();
+      return sidsFromWalletUnits(balance.map((a) => a.unit));
+    }),
   staleTime: LIVE_REFETCH_INTERVAL,
   refetchInterval: LIVE_REFETCH_INTERVAL,
 });
@@ -96,6 +114,26 @@ export const claimableReceiptUnitsQueryOptions = (
  * win (staleTime: Infinity means this cost is paid once per sid, ever)
  * while sacrificing true network-level parallelism for correctness.
  */
+/**
+ * Retries only the network-dependent build step (protocol params, UTxO
+ * fetches) of a transaction, never the signing/submission that follows —
+ * so a transient Koios hiccup (confirmed to happen under load today)
+ * retries transparently instead of surfacing a raw error, without ever
+ * risking a second wallet-signature prompt for one logical attempt.
+ */
+export async function retryBuild<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastError: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      lastError = e;
+      if (i < attempts - 1) await new Promise((r) => setTimeout(r, 1000 * 2 ** i));
+    }
+  }
+  throw lastError;
+}
+
 let fetchQueue: Promise<unknown> = Promise.resolve();
 function serialized<T>(fn: () => Promise<T>): Promise<T> {
   const result = fetchQueue.then(fn);
@@ -110,13 +148,18 @@ export async function fetchCanonicalStream(
   sid: string,
   networkId: 0 | 1,
 ): Promise<CanonicalStream> {
-  return serialized(async () => {
-    const result = await authenticStreamUtxos(fetcher, koiosBaseUrl, sid, networkId);
-    if (result.status !== "ok" || result.utxos.length === 0) return { status: "unavailable", sid };
-    const datum = decodeVestingDatum(result.canonicalDatumCbor);
-    return { status: "ok", sid, datum, vestingUtxo: result.utxos[0]! };
-  });
+  return serialized(() =>
+    throughBreaker(async () => {
+      const result = await authenticStreamUtxos(fetcher, koiosBaseUrl, sid, networkId);
+      if (result.status !== "ok") return { status: "pending", sid };
+      if (result.utxos.length === 0) return { status: "spent", sid };
+      const datum = decodeVestingDatum(result.canonicalDatumCbor);
+      return { status: "ok", sid, datum, vestingUtxo: result.utxos[0]! };
+    }),
+  );
 }
+
+type QueryLike = { state: { data?: CanonicalStream; dataUpdateCount: number } };
 
 export const canonicalStreamQueryOptions = (
   fetcher: Pick<IFetcher, "fetchAddressUTxOs">,
@@ -126,8 +169,15 @@ export const canonicalStreamQueryOptions = (
 ) => ({
   queryKey: queryKeys.canonicalStream(sid, networkId),
   queryFn: () => fetchCanonicalStream(fetcher, koiosBaseUrl, sid, networkId),
-  staleTime: CANONICAL_STALE_TIME,
-  retry: 2,
+  // "ok" (live stream) and "spent" (fully claimed/recovered) are both
+  // chain-confirmed and terminal-for-now — cache permanently, no polling.
+  // Only "pending" (couldn't verify yet) keeps retrying, with capped
+  // backoff instead of a flat interval forever (pendingBackoffMs stops
+  // after a few attempts rather than polling indefinitely for something
+  // that may never resolve).
+  staleTime: (query: QueryLike) => (query.state.data?.status === "pending" ? LIVE_REFETCH_INTERVAL : CANONICAL_STALE_TIME),
+  refetchInterval: (query: QueryLike) =>
+    query.state.data?.status === "pending" ? pendingBackoffMs(query.state.dataUpdateCount) : false,
 });
 
 /**

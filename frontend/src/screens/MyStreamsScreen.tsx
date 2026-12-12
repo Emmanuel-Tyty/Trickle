@@ -6,8 +6,9 @@ import { recoverStreamParts } from "trickle-off-chain";
 
 import { createAppProvider, koiosBaseUrl, NETWORK, NETWORK_ID } from "../config.js";
 import { resolveClaimNetwork } from "../network.js";
+import { DataStatusBanner } from "../DataStatusBanner.js";
 import { activePending, clearPending, recordPending } from "../pendingActions.js";
-import { canonicalStreamQueryOptions, myStreamSidsQueryOptions } from "../queries.js";
+import { canonicalStreamQueryOptions, myStreamSidsQueryOptions, retryBuild } from "../queries.js";
 import type { WalletState } from "../wallet.js";
 
 function formatAda(lovelace: bigint): string {
@@ -66,9 +67,11 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
       const network = await resolveClaimNetwork();
       const builder = new TxBuilder({ network, provider });
       const validFrom = slotStart(builder, Date.now() - 60_000);
-      const built = await builder.build(
-        recoverStreamParts({ vestingUtxo: stream.vestingUtxo, datum: stream.datum, validFrom }),
-        { payer: wallet.wallet },
+      const built = await retryBuild(() =>
+        builder.build(
+          recoverStreamParts({ vestingUtxo: stream.vestingUtxo, datum: stream.datum, validFrom }),
+          { payer: wallet.wallet! },
+        ),
       );
       const signed = await wallet.wallet.signTx(built.tx);
       const txHash = await wallet.wallet.submitTx(signed);
@@ -134,6 +137,7 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
           {sidsQuery.isFetching ? "Refreshing…" : "Refresh"}
         </button>
       </div>
+      <DataStatusBanner />
 
       {loading && myStreams.length === 0 && pending.length === 0 && (
         <p className="mt-6 text-sm text-text-muted">Looking through every Trickle receipt…</p>
