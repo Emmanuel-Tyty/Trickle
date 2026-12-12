@@ -38,5 +38,26 @@ create token lovelace: _install
 redeem txhash: _install
     npx tsx src/cli.ts redeem {{txhash}}
 
+# One-time per-network setup: register Script(H)'s stake credential and
+# write deployments/<network>.json (spec §4.5). Needs CARDANO_NETWORK set to
+# the target network and a funded MNEMONIC (Koios needs no key by default;
+# DEMETER_API_KEY only if you prefer Demeter, unless a local devnet is up) —
+# see .env.example. Never commits a key; the output file holds public
+# hashes/addresses only.
+deploy: _install
+    npx tsx src/trickle_cli.ts deploy
+
+# Create one real Trickle stream from the deployer's wallet to <recipient>,
+# vesting <lovelace> over <durationSeconds>. Needs `deploy` to have run
+# first on this network.
+create-stream recipient lovelace durationSeconds: _install
+    npx tsx src/trickle_cli.ts create-stream {{recipient}} {{lovelace}} {{durationSeconds}}
+
+# Claim the vested portion of a stream created by create-stream, using the
+# "seed" it printed (txHash#outputIndex, split into two args here) plus the
+# same lovelace/startTimeMs/endTimeMs it logged.
+claim-stream seedTxHash seedOutputIndex lovelace startTimeMs endTimeMs: _install
+    npx tsx src/trickle_cli.ts claim-stream {{seedTxHash}} {{seedOutputIndex}} {{lovelace}} {{startTimeMs}} {{endTimeMs}}
+
 clean:
     @rm -rf node_modules dist

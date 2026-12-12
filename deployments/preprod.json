@@ -1,0 +1,7 @@
+{
+  "network": "preprod",
+  "trickleScriptHash": "355918c7916ddbd17cad0e34a31644530119e9d943ac03e34f593393",
+  "vestingScriptHash": "22de5b9b3db7c2e9f7cef943d5c8a6e667193114328c9676276a8bb1",
+  "registrationTxHash": "1954e85a4b6b141215ca993fb8571f9a87196fc8bdb017657adcc2f87a3d57c0",
+  "deployedAt": "2026-12-12T07:05:42.203Z"
+}

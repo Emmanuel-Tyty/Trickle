@@ -24,7 +24,7 @@ off-chain/.env
 .vscode/
 *.swp
 *.swo
-
+.env
 # OS
 .DS_Store
 Thumbs.db
