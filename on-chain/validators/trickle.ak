@@ -5,11 +5,15 @@ use aiken/collection/dict
 use aiken/collection/list
 use cardano/address.{Credential, Script, VerificationKey, from_verification_key}
 use cardano/assets.{PolicyId, from_asset, from_lovelace, merge}
+use cardano/certificate.{
+  Certificate, RegisterCredential, UnregisterCredential,
+}
 use cardano/transaction.{
   InlineDatum, Input, NoDatum, Output, OutputReference, Transaction,
   placeholder,
 }
 use contracts_library/vesting/types.{VestedAsset, VestingDatum}
+use contracts_library/withdraw_zero.{accept_registration}
 use helpers.{mock_input, mock_output_reference, test_policy_id}
 use trickle/mint
 use trickle/sid
@@ -58,6 +62,18 @@ validator trickle {
     let Claim = redeemer
     expect Script(own_hash) = account
     withdraw.satisfied(tx.inputs, Script(own_hash), own_hash)
+  }
+
+  // Required before `Script(H)`'s stake credential can ever be registered:
+  // the withdraw-0 convention needs a one-time `RegisterCredential`
+  // certificate, which triggers this script's `publish` purpose (spec
+  // §4.5 step 2). Reused verbatim from the library's own
+  // `contracts_library/withdraw_zero.ak` — refuses every other certificate
+  // so the credential, once registered, can never be deregistered (no
+  // certificate ever removes it, so no claim can ever be broken by losing
+  // registration).
+  publish(_redeemer: Data, certificate: Certificate, _tx: Transaction) {
+    accept_registration(certificate)
   }
 
   else(_) {
@@ -211,4 +227,28 @@ test fail_claim_with_key_account() fail {
       inputs: [stream_input(this_sid), receipt_input(this_sid)],
     }
   trickle.withdraw(Claim, VerificationKey(test_policy_id), tx)
+}
+
+// ----------------------------------------------------------------- publish
+// Caught by the devnet e2e test, not by `aiken check`: without this
+// handler, `trickle` had no `publish` entry point at all, so registering
+// `Script(H)`'s stake credential hit the catch-all `else` and failed
+// unconditionally. `aiken check` never exercises the `publish` purpose, so
+// these tests exist specifically to make that failure mode visible here
+// too, not only on a live devnet.
+
+test success_register_credential() {
+  trickle.publish(
+    Void,
+    RegisterCredential { credential: Script(test_policy_id), deposit: Never },
+    placeholder,
+  )
+}
+
+test fail_unregister_credential() fail {
+  trickle.publish(
+    Void,
+    UnregisterCredential { credential: Script(test_policy_id), refund: Never },
+    placeholder,
+  )
 }
