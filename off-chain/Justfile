@@ -59,5 +59,11 @@ create-stream recipient lovelace durationSeconds: _install
 claim-stream seedTxHash seedOutputIndex lovelace startTimeMs endTimeMs: _install
     npx tsx src/trickle_cli.ts claim-stream {{seedTxHash}} {{seedOutputIndex}} {{lovelace}} {{startTimeMs}} {{endTimeMs}}
 
+# Mint 1,000 tUSD (a plain pubkey-locked native-script test token, unrelated
+# to Trickle's own policy) to <address>, so judges can try a multi-asset
+# stream. Needs the same MNEMONIC/network config as deploy/create-stream.
+mint-test-usd address: _install
+    npx tsx src/mint_test_usd.ts {{address}}
+
 clean:
     @rm -rf node_modules dist
