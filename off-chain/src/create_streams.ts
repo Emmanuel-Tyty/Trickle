@@ -17,13 +17,13 @@ import { trickleScript, trickleScriptHash } from "./trickle_blueprint.js";
 export const RECEIPT_MIN_LOVELACE = 1_500_000n;
 
 /** Same seed-shape tolerance as create_stream.ts (nested `UTxO` or flat `Utxo`). */
-export type SeedUtxo = UTxO | (TxInput & Record<string, unknown>);
+export type StreamSeedUtxo = UTxO | (TxInput & Record<string, unknown>);
 
-function isNestedUtxo(seed: SeedUtxo): seed is UTxO {
+function isNestedUtxo(seed: StreamSeedUtxo): seed is UTxO {
   return "input" in seed;
 }
 
-export function seedRef(seed: SeedUtxo): TxInput {
+export function seedRef(seed: StreamSeedUtxo): TxInput {
   return isNestedUtxo(seed) ? seed.input : seed;
 }
 
@@ -40,7 +40,7 @@ export type StreamRow = {
 
 export type CreateStreamsParams = {
   /** The one-shot UTxO every row's `sid` is derived from; must be an input of the tx. */
-  seed: SeedUtxo;
+  seed: StreamSeedUtxo;
   /** The sender — the only party who can recover any of these streams. */
   lockerPubKeyHash: string;
   rows: StreamRow[];

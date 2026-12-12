@@ -1,0 +1,22 @@
+# Frontend component (Vite + React) — Trickle's UI
+# Part of trickle
+#
+# Reads VITE_* vars from .env / .env.local (Vite's own convention — not the
+# shared root ../.env, since a browser bundle can't read that file; see
+# .env.example). Needs ../off-chain built first (it's a local file
+# dependency), and ../blueprint/plutus.json present for the compiled scripts.
+
+_install:
+    @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
+
+build: _install
+    @npm run --silent build
+
+test:
+    @echo "No frontend test suite yet — covered by manual Gate 5 verification."
+
+dev: _install
+    npm run dev
+
+clean:
+    @rm -rf node_modules dist

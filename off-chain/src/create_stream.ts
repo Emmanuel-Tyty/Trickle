@@ -7,14 +7,14 @@
 import type { PartEntry } from "@meshsdk/core";
 import type { VestedAsset } from "@contracts-library/meshjs";
 
-import { createStreamsParts, RECEIPT_MIN_LOVELACE, type SeedUtxo } from "./create_streams.js";
+import { createStreamsParts, RECEIPT_MIN_LOVELACE, type StreamSeedUtxo } from "./create_streams.js";
 
 export { RECEIPT_MIN_LOVELACE };
-export type { SeedUtxo };
+export type { StreamSeedUtxo };
 
 export type CreateStreamParams = {
   /** The one-shot UTxO this stream's `sid` is derived from; must be an input of the tx. */
-  seed: SeedUtxo;
+  seed: StreamSeedUtxo;
   /** Who receives the receipt token. */
   recipientAddress: string;
   /** The sender — the only party who can recover the stream after `recoveryTime`. */

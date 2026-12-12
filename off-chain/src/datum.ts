@@ -6,6 +6,7 @@
  */
 import type { VestedAsset, VestingDatum } from "@contracts-library/meshjs";
 import { sortVestingBundle } from "@contracts-library/meshjs";
+import { deserializePlutusData, fromPlutusDataToJson } from "@meshsdk/core-cst";
 
 import { trickleScriptHash } from "./trickle_blueprint.js";
 
@@ -42,5 +43,53 @@ export function streamDatum(terms: StreamTerms): VestingDatum {
     startTime: terms.startTime,
     endTime: terms.endTime,
     recoveryTime,
+  };
+}
+
+// `fromPlutusDataToJson` returns `constructor`/`int` as `bigint`, not
+// `string` or `number` — confirmed directly (a naive string comparison
+// against a bigint is always false, caught by testing against a real
+// preprod datum: every credential silently decoded as "script").
+type PlutusJson =
+  | { constructor: bigint; fields: PlutusJson[] }
+  | { list: PlutusJson[] }
+  | { bytes: string }
+  | { int: bigint };
+
+function isConstr(d: PlutusJson): d is { constructor: bigint; fields: PlutusJson[] } {
+  return "fields" in d && "constructor" in d;
+}
+
+function decodeCredential(d: PlutusJson): VestingDatum["beneficiary"] {
+  if (!isConstr(d)) throw new Error("expected a credential constructor");
+  const hash = (d.fields[0] as { bytes: string }).bytes;
+  return d.constructor === 0n ? { kind: "key", hash } : { kind: "script", hash };
+}
+
+function decodeVestedAsset(d: PlutusJson): VestedAsset {
+  if (!isConstr(d)) throw new Error("expected a VestedAsset constructor");
+  const [policyId, assetName, total] = d.fields as [{ bytes: string }, { bytes: string }, { int: bigint }];
+  return { policyId: policyId.bytes, assetName: assetName.bytes, total: total.int };
+}
+
+/**
+ * The inverse of `vestingDatumToData` / `streamDatum`: decode a canonical
+ * datum's raw CBOR (as `read_streams.ts`'s `fetchCanonicalDatum` returns
+ * it) back into a `VestingDatum`, for display and for feeding straight
+ * into `claimStreamParts`/`recoverStreamParts`.
+ */
+export function decodeVestingDatum(datumCbor: string): VestingDatum {
+  const json = fromPlutusDataToJson(deserializePlutusData(datumCbor)) as PlutusJson;
+  if (!isConstr(json) || json.fields.length !== 6) {
+    throw new Error("not a well-formed VestingDatum");
+  }
+  const [beneficiary, locker, vesting, startTime, endTime, recoveryTime] = json.fields;
+  return {
+    beneficiary: decodeCredential(beneficiary!),
+    locker: decodeCredential(locker!),
+    vesting: (vesting as { list: PlutusJson[] }).list.map(decodeVestedAsset),
+    startTime: Number((startTime as { int: bigint }).int),
+    endTime: Number((endTime as { int: bigint }).int),
+    recoveryTime: Number((recoveryTime as { int: bigint }).int),
   };
 }

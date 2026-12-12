@@ -47,5 +47,14 @@ clean:
     just -f on-chain/Justfile clean
     just -f off-chain/Justfile clean
     just -f devnet/Justfile clean
+    just -f frontend/Justfile clean
     rm -f blueprint/plutus.json
     @echo '{{BOLD + GREEN}}✓ Clean complete{{NORMAL}}'
+
+# --- Frontend (Vite + React) ---
+# The one judge-facing exception to "no top-level dev target" (AGENTS.md):
+# the plan's own README names `just frontend` as the single documented
+# command to run the UI. Everything else stays per-component.
+frontend:
+    @just -f off-chain/Justfile build
+    @just -f frontend/Justfile dev
