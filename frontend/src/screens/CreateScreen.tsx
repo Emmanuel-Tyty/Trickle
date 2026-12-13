@@ -28,7 +28,7 @@ const DEFAULT_RECOVERY_DAYS = 90;
  * keeps a stream's own declared schedule honest relative to when it can
  * actually land on-chain.
  */
-const MIN_START_BUFFER_MS = 20 * 60 * 1000;
+const MIN_START_BUFFER_MS = 10 * 60 * 1000;
 
 type DraftRow = {
   recipientAddress: string;
@@ -58,8 +58,11 @@ function toLocalDatetimeValue(date: Date): string {
 
 function emptyRow(): DraftRow {
   const now = new Date();
-  const start = new Date(now.getTime() + MIN_START_BUFFER_MS + 5 * 60_000);
-  const end = new Date(now.getTime() + 30 * 24 * 60 * 60_000);
+  const start = new Date(now.getTime() + MIN_START_BUFFER_MS + 1 * 60_000);
+  // Short by default on purpose — a demo stream should fully vest within
+  // minutes, not days, so a judge doesn't have to wait around to see a
+  // claim actually pay out. Real streams just need longer dates typed in.
+  const end = new Date(start.getTime() + 15 * 60_000);
   return {
     recipientAddress: "",
     ada: "",
@@ -102,7 +105,7 @@ function validateRow(row: DraftRow, index: number, network: string): RowError | 
   if (start < Date.now() + MIN_START_BUFFER_MS) {
     return {
       row: index,
-      message: "Start must be at least 20 minutes from now, to allow time for the transaction to confirm.",
+      message: "Start must be at least 10 minutes from now, to allow time for the transaction to confirm.",
     };
   }
   return undefined;

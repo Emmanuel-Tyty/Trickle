@@ -83,20 +83,39 @@ async function blockfrostGet(rest: BlockfrostRest, path: string): Promise<unknow
  * permanent equivalent, which is what "keep the full list of previous
  * claims on screen" needs.
  */
-export async function fetchClaimHistory(rest: BlockfrostRest, sid: string): Promise<{ txHash: string; blockTime: number }[]> {
+export async function fetchClaimHistory(
+  rest: BlockfrostRest,
+  sid: string,
+  networkId: 0 | 1,
+): Promise<{ txHash: string; blockTime: number }[]> {
   const h = trickleScriptHash();
   const rows = (await blockfrostGet(rest, `/assets/${h}${sid}/transactions`)) as
     | { tx_hash: string; block_time: number }[]
     | null;
-  return [...(rows ?? [])]
-    .sort((a, b) => a.block_time - b.block_time)
-    .slice(1)
+  const candidates = [...(rows ?? [])].sort((a, b) => a.block_time - b.block_time).slice(1);
+  if (candidates.length === 0) return [];
+
+  // Every tx that ever moved the receipt includes plain wallet-to-wallet
+  // transfers, not just claims/recovers — confirmed directly: a transfer
+  // showed up right alongside a real claim in this list, both looking the
+  // same from the asset's own history. A claim or recover is specifically
+  // the one that spends the stream's own vesting UTxO, so only those
+  // transactions actually count as "previous claims."
+  const streamAddr = streamAddress(sid, networkId);
+  const checked = await Promise.all(
+    candidates.map(async (c) => {
+      const tx = (await blockfrostGet(rest, `/txs/${c.tx_hash}/utxos`)) as { inputs: { address: string }[] } | null;
+      return tx?.inputs.some((i) => i.address === streamAddr) ? c : null;
+    }),
+  );
+  return checked
+    .filter((c): c is NonNullable<typeof c> => c !== null)
     .map((r) => ({ txHash: r.tx_hash, blockTime: r.block_time }));
 }
 
 export const claimHistoryQueryOptions = (rest: BlockfrostRest, sid: string, networkId: 0 | 1) => ({
   queryKey: queryKeys.claimHistory(sid, networkId),
-  queryFn: () => throughBreaker(() => fetchClaimHistory(rest, sid)),
+  queryFn: () => throughBreaker(() => fetchClaimHistory(rest, sid, networkId)),
   staleTime: 15_000,
 });
 
@@ -271,6 +290,45 @@ export const canonicalStreamsBulkQueryOptions = (
   refetchInterval: (query: BulkQueryLike) =>
     query.state.data?.some((d) => d.status === "pending") ? pendingBackoffMs(query.state.dataUpdateCount) : false,
 });
+
+/** A stable key for a sid's current on-chain position, or its status if it has none — used by `waitForSidConfirmed` to detect a real change. */
+export function sidPositionKey(result: CanonicalStream | undefined): string {
+  if (!result) return "missing";
+  if (result.status !== "ok") return result.status;
+  return `${result.vestingUtxo.input.txHash}#${result.vestingUtxo.input.outputIndex}`;
+}
+
+/**
+ * Right after a claim or recover succeeds, a plain `invalidateQueries` +
+ * refetch races the provider's own indexing lag — confirmed directly: the
+ * refetch right after submitting often still sees the *old*, now-spent
+ * UTxO, and because a settled "ok" result caches forever
+ * (`CANONICAL_STALE_TIME`), that stale reference gets locked in until
+ * something else bumps it. The next claim/recover attempt on the same sid
+ * then tries to spend an input the chain already consumed
+ * ("unknown UTxO references"). Polling with backoff until the sid's
+ * position actually changes — instead of trusting one refetch right after
+ * submission — closes that race.
+ */
+export async function waitForSidConfirmed(
+  queryClient: QueryClient,
+  rest: BlockfrostRest,
+  sids: string[],
+  networkId: 0 | 1,
+  sid: string,
+  previousKey: string,
+): Promise<void> {
+  const steps = [3_000, 5_000, 8_000, 15_000, 30_000, 30_000];
+  for (const delay of steps) {
+    const result = await queryClient.fetchQuery({
+      queryKey: queryKeys.canonicalStreamsBulk(sids, networkId),
+      queryFn: () => fetchCanonicalStreamsBulk(rest, sids, networkId),
+      staleTime: 0,
+    });
+    if (sidPositionKey(result.find((r) => r.sid === sid)) !== previousKey) return;
+    await new Promise((r) => setTimeout(r, delay));
+  }
+}
 
 /**
  * Retries only the network-dependent build step (protocol params, UTxO

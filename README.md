@@ -9,8 +9,9 @@ Trickle turns a token-vesting schedule into a tradable NFT. Lock tokens once, an
 1. `cd frontend && cp .env.example .env`, then set `VITE_BLOCKFROST_DEMETER_URL=https://cardano-preprod.blockfrost-m1.dmtr.host` and `VITE_BLOCKFROST_DEMETER_KEY=blockfrost16fl2tqymxgyk503nfe5`. This is a free Demeter port we're sharing for judges — preprod only, no money or registration involved. If it's rate-limited, claim your own at [demeter.run](https://demeter.run) (Cardano Preprod → Blockfrost).
 2. `just frontend` from the repo root, then open the printed `localhost` URL.
 3. Install a CIP-30 wallet (e.g. [Eternl](https://eternl.io) or [Nami](https://namiwallet.io)), switch it to **Preprod**, and fund it from the [Cardano testnet faucet](https://docs.cardano.org/cardano-testnets/tools/faucet). Connect it top-right.
-4. On **Create**, click **Upload CSV** and pick [`demo/demo.csv`](demo/demo.csv) — see [`demo/README.md`](demo/README.md) to point it at a wallet you hold — then **Create streams**.
-5. Connect the second wallet, which now holds a receipt, and claim what's vested from **Claim**. Check **My streams** from the first wallet to see the position you created.
+4. On **Create**, click **Upload CSV** and pick [`demo/demo.csv`](demo/demo.csv) — see [`demo/README.md`](demo/README.md) for the exact times to set, short on purpose so you don't wait around — then **Create streams**.
+5. **This is the part that matters**: the wallet that received the receipt doesn't have to be the one that claims it. Send the receipt NFT on to a second wallet — any normal transfer — before claiming anything. That's the actual idea: a vesting position you can trade like any other asset.
+6. Connect whichever wallet holds the receipt now, and claim what's vested from **Claim**. Check **My streams** from the original creating wallet to see the position you locked.
 
 ## Deploy (Vercel)
 
@@ -34,7 +35,7 @@ Trickle turns a token-vesting schedule into a tradable NFT. Lock tokens once, an
 
 1. **Lock 10 ADA, mint the receipt.** [`d901d35e...4f5`](https://preprod.cardanoscan.io/transaction/d901d35e8a129888f1a7524764c9bf2a6b454b3ae049dc2a6018ac954d347b0e) locks 10 ADA at the stream's own address and mints one receipt NFT to the sender's wallet, in the same transaction.
 2. **Send the receipt to someone else.** [`fe20d95d...31de`](https://preprod.cardanoscan.io/transaction/fe20d95d32495ccae2568be57809512c33c36d5e1a02165d13a61bf6d63331de) — a plain wallet-to-wallet send, no Trickle-specific transaction involved. The new holder now has sole claim rights over the 10 ADA, still vesting at the original address.
-3. **Claim from the new wallet.** Not yet done for this stream — the 10 ADA is still there, vesting, waiting for whoever holds the receipt to claim it. Try the **Claim** tab yourself.
+3. **Claim from the new wallet.** [`28664de4...2027`](https://preprod.cardanoscan.io/transaction/28664de44716f8879701e07f1fc7d9ba8ed0190bdef2587e9d3620a261c20276) — a partial claim, mid-vesting: 6.83 ADA released to the new holder, 3.17 ADA still locked and vesting at the same address, same terms. The new holder can come back and claim the rest once it's vested, same as any other stream.
 
 A separate, earlier demo covers the full loop including a claim:
 

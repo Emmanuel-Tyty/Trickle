@@ -15,10 +15,23 @@ import {
   claimHistoryQueryOptions,
   queryKeys,
   retryBuild,
+  sidPositionKey,
+  waitForSidConfirmed,
 } from "../queries.js";
 import type { WalletState } from "../wallet.js";
 
 type RowStatus = "idle" | "claiming" | "claimed" | "error";
+
+/** A compact "N claims" badge for a card's header row — shares its query (and cache entry) with `ClaimHistory` below it, so this costs no extra network call. */
+function ClaimCountBadge({ sid, rest, networkId }: { sid: string; rest: BlockfrostRest; networkId: 0 | 1 }) {
+  const { data } = useQuery(claimHistoryQueryOptions(rest, sid, networkId));
+  if (!data || data.length === 0) return null;
+  return (
+    <span className="rounded-full bg-line px-2 py-0.5 text-xs font-medium text-text-muted">
+      {data.length} claim{data.length === 1 ? "" : "s"}
+    </span>
+  );
+}
 
 /** Permanent, chain-sourced record of every past claim on this receipt — unlike the 10-minute pending log, this survives reloads and never forgets. */
 function ClaimHistory({ sid, rest, networkId }: { sid: string; rest: BlockfrostRest; networkId: 0 | 1 }) {
@@ -108,8 +121,12 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
       const builder = new TxBuilder({ network, provider });
       // A margin below the wall clock (spec §3.2) — submission latency and
       // minor clock drift can otherwise push the lower bound ahead of the
-      // real chain tip by the time the tx lands.
-      const validFrom = slotStart(builder, Date.now() - 60_000);
+      // real chain tip by the time the tx lands. Capped the same way the
+      // enable-check above is, so a short demo stream's claim never uses a
+      // margin that pushes its own validFrom before startTime.
+      const windowMs = stream.datum.endTime - stream.datum.startTime;
+      const validFromMargin = Math.min(60_000, windowMs / 4);
+      const validFrom = slotStart(builder, Date.now() - validFromMargin);
       const built = await retryBuild(() =>
         builder.build(
           claimStreamParts({ vestingUtxo: stream.vestingUtxo, datum: stream.datum, receiptUtxo, validFrom }),
@@ -121,11 +138,22 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
       return { sid: stream.sid, txHash };
     },
     onMutate: (stream) => setRowStatus((s) => ({ ...s, [stream.sid]: { status: "claiming" } })),
-    onSuccess: ({ sid, txHash }) => {
-      setRowStatus((s) => ({ ...s, [sid]: { status: "claimed", txHash } }));
+    onSuccess: async ({ sid, txHash }, stream) => {
+      // Stay disabled ("claiming") through confirmation, not just through
+      // submission — otherwise the button re-enables the moment `submitTx`
+      // returns, and a quick second click can race the same stale UTxO
+      // this wait is meant to resolve before anything reuses it.
       if (myPkh) recordPending(myPkh, { kind: "claim", sid, txHash, submittedAt: Date.now() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.canonicalStreamsBulk(unitsQuery.data ?? [], NETWORK_ID) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.claimHistory(sid, NETWORK_ID) });
+      await waitForSidConfirmed(
+        queryClient,
+        rest,
+        unitsQuery.data ?? [],
+        NETWORK_ID,
+        sid,
+        sidPositionKey(stream),
+      );
+      setRowStatus((s) => ({ ...s, [sid]: { status: "claimed", txHash } }));
     },
     onError: (e, stream) =>
       setRowStatus((s) => ({
@@ -221,7 +249,18 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
           // validator computes as 0 vested at that earlier bound, right
           // after `startTime`. Gating on the same basis the tx actually
           // uses keeps the button accurate to what will really happen.
-          const vestedAtValidFrom = vestedQuantity(totalAda, stream.datum.startTime, stream.datum.endTime, now - 60_000);
+          //
+          // A flat 60s margin breaks this on a *short* demo stream though —
+          // confirmed directly: on a window under a couple of minutes, "now
+          // - 60s" can still land before `startTime` even when the wall
+          // clock shows the stream mostly or fully vested, leaving Claim
+          // disabled almost the entire window. Capping the margin at a
+          // quarter of the stream's own duration keeps the real 60s safety
+          // margin for normal (multi-minute+) streams while scaling it down
+          // for short ones instead of swallowing the whole window.
+          const windowMs = stream.datum.endTime - stream.datum.startTime;
+          const validFromMargin = Math.min(60_000, windowMs / 4);
+          const vestedAtValidFrom = vestedQuantity(totalAda, stream.datum.startTime, stream.datum.endTime, now - validFromMargin);
           const status = rowStatus[stream.sid]?.status ?? "idle";
           const fullyVested = now >= stream.datum.endTime;
 
@@ -231,9 +270,12 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
               className="rounded-[var(--radius-lg)] border border-line bg-surface p-6"
             >
               <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <p className="font-mono text-sm text-text-muted">
-                  {stream.sid.slice(0, 10)}…
-                </p>
+                <div className="flex items-baseline gap-2">
+                  <p className="font-mono text-sm text-text-muted">
+                    {stream.sid.slice(0, 10)}…
+                  </p>
+                  <ClaimCountBadge sid={stream.sid} rest={rest} networkId={NETWORK_ID} />
+                </div>
                 <p className="text-sm text-text-muted">
                   {fullyVested ? "fully vested" : `ends in ${timeLeft(stream.datum.endTime - now)}`}
                 </p>
@@ -278,34 +320,28 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
       {(recentlyClaimed.length > 0 || spentSids.size > 0) && (
         <div className="mt-8">
           <h3 className="text-sm font-medium text-text-muted">Recently claimed</h3>
-          <ul className="mt-3 flex flex-col gap-2">
-            {/* Pending-log entries still carry a tx hash for a little while; once
-                the chain confirms a sid as "spent" it's shown even if the local
-                log already timed out or this is a different browser/session. */}
-            {recentlyClaimed.map((c) => (
-              <li key={`${c.sid}-${c.txHash}`} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                <span className="font-mono text-text-muted">{c.sid.slice(0, 10)}…</span>
-                <span className={spentSids.has(c.sid) ? "text-accent-strong" : "text-text-muted"}>
-                  {spentSids.has(c.sid) ? "confirmed on-chain" : "confirming…"} —{" "}
-                  <a
-                    href={explorerTxUrl(c.txHash)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline"
-                  >
-                    {c.txHash.slice(0, 12)}…
-                  </a>
-                </span>
+          <ul className="mt-3 flex flex-col gap-3">
+            {/* One row per sid, not per claim — multiple claims on the same
+                sid used to each get their own top-level row here (or, once
+                10 minutes passed, collapse to a single unlinked "confirmed"
+                line with no way to see earlier claims at all). ClaimHistory
+                already pulls the full on-chain history for a sid, so that's
+                the single source of truth here regardless of how many times
+                it's been claimed or how long ago. */}
+            {[...new Set([...recentlyClaimed.map((c) => c.sid), ...spentSids])].map((sid) => (
+              <li key={sid} className="rounded-[var(--radius-lg)] border border-line bg-surface p-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div className="flex items-baseline gap-2">
+                    <span className="font-mono text-text-muted">{sid.slice(0, 10)}…</span>
+                    <ClaimCountBadge sid={sid} rest={rest} networkId={NETWORK_ID} />
+                  </div>
+                  <span className={spentSids.has(sid) ? "text-accent-strong" : "text-text-muted"}>
+                    {spentSids.has(sid) ? "fully claimed" : "confirming…"}
+                  </span>
+                </div>
+                <ClaimHistory sid={sid} rest={rest} networkId={NETWORK_ID} />
               </li>
             ))}
-            {[...spentSids]
-              .filter((sid) => !recentlyClaimed.some((c) => c.sid === sid))
-              .map((sid) => (
-                <li key={sid} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                  <span className="font-mono text-text-muted">{sid.slice(0, 10)}…</span>
-                  <span className="text-accent-strong">confirmed on-chain</span>
-                </li>
-              ))}
           </ul>
         </div>
       )}

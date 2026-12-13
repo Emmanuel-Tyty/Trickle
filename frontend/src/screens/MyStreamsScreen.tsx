@@ -8,7 +8,13 @@ import { blockfrostRest, createAppProvider, explorerTxUrl, NETWORK, NETWORK_ID }
 import { resolveClaimNetwork } from "../network.js";
 import { DataStatusBanner } from "../DataStatusBanner.js";
 import { activePending, clearPending, recordPending } from "../pendingActions.js";
-import { canonicalStreamsBulkQueryOptions, myStreamSidsQueryOptions, queryKeys, retryBuild } from "../queries.js";
+import {
+  canonicalStreamsBulkQueryOptions,
+  myStreamSidsQueryOptions,
+  retryBuild,
+  sidPositionKey,
+  waitForSidConfirmed,
+} from "../queries.js";
 import type { WalletState } from "../wallet.js";
 
 function formatAda(lovelace: bigint): string {
@@ -83,10 +89,21 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
       return { sid: stream.sid, txHash };
     },
     onMutate: (stream) => setRecovering((s) => ({ ...s, [stream.sid]: { status: "pending" } })),
-    onSuccess: ({ sid, txHash }) => {
-      setRecovering((s) => ({ ...s, [sid]: { status: "done", txHash } }));
+    onSuccess: async ({ sid, txHash }, stream) => {
+      // Stay "pending" (disabled) through confirmation, not just
+      // submission — same race as the Claim button: re-enabling the
+      // moment `submitTx` returns lets a quick second click reuse a UTxO
+      // this wait is meant to resolve before anything else touches it.
       if (myPkh) recordPending(myPkh, { kind: "recover", sid, txHash, submittedAt: Date.now() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.canonicalStreamsBulk(sidsQuery.data ?? [], NETWORK_ID) });
+      await waitForSidConfirmed(
+        queryClient,
+        rest,
+        sidsQuery.data ?? [],
+        NETWORK_ID,
+        sid,
+        sidPositionKey({ status: "ok", sid: stream.sid, datum: stream.datum, vestingUtxo: stream.vestingUtxo }),
+      );
+      setRecovering((s) => ({ ...s, [sid]: { status: "done", txHash } }));
     },
     onError: (e, stream) =>
       setRecovering((s) => ({
