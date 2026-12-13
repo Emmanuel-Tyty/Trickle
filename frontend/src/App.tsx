@@ -68,7 +68,7 @@ export default function App() {
 
       <main className="mx-auto max-w-[1440px] px-6 py-10">
         {tab === "claim" && <ClaimScreen wallet={wallet} />}
-        {tab === "create" && <CreateScreen wallet={wallet} />}
+        {tab === "create" && <CreateScreen wallet={wallet} onViewMyStreams={() => setTab("mine")} />}
         {tab === "mine" && <MyStreamsScreen wallet={wallet} />}
       </main>
 

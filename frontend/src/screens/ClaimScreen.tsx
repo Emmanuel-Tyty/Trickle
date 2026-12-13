@@ -4,7 +4,7 @@ import { deserializeAddress, TxBuilder } from "@meshsdk/core";
 import { slotStart, vestedQuantity } from "@contracts-library/meshjs";
 import { claimStreamParts, trickleScriptHash } from "trickle-off-chain";
 
-import { createAppProvider, koiosBaseUrl, NETWORK, NETWORK_ID } from "../config.js";
+import { createAppProvider, explorerTxUrl, koiosBaseUrl, NETWORK, NETWORK_ID } from "../config.js";
 import { resolveClaimNetwork } from "../network.js";
 import { DataStatusBanner } from "../DataStatusBanner.js";
 import { activePending, recordPending } from "../pendingActions.js";
@@ -169,6 +169,9 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
           No Trickle receipts found in this wallet.
         </p>
       )}
+      {loading && streams.length > 0 && (
+        <p className="mt-6 text-sm text-text-muted">Loading the rest of your receipts…</p>
+      )}
 
       <ul className="mt-6 flex flex-col gap-4">
         {streams.map((stream) => {
@@ -204,7 +207,17 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
                 </button>
                 {status === "claimed" && (
                   <p className="text-sm text-accent-strong">
-                    Claimed — {rowStatus[stream.sid]?.txHash?.slice(0, 12)}…
+                    Claimed —{" "}
+                    {rowStatus[stream.sid]?.txHash && (
+                      <a
+                        href={explorerTxUrl(rowStatus[stream.sid]!.txHash!)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline hover:text-accent-strong"
+                      >
+                        {rowStatus[stream.sid]!.txHash!.slice(0, 12)}…
+                      </a>
+                    )}
                   </p>
                 )}
                 {status === "error" && (
@@ -227,7 +240,15 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
               <li key={c.sid} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
                 <span className="font-mono text-text-muted">{c.sid.slice(0, 10)}…</span>
                 <span className={spentSids.has(c.sid) ? "text-accent-strong" : "text-text-muted"}>
-                  {spentSids.has(c.sid) ? "confirmed on-chain" : "confirming…"} — {c.txHash.slice(0, 12)}…
+                  {spentSids.has(c.sid) ? "confirmed on-chain" : "confirming…"} —{" "}
+                  <a
+                    href={explorerTxUrl(c.txHash)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline"
+                  >
+                    {c.txHash.slice(0, 12)}…
+                  </a>
                 </span>
               </li>
             ))}

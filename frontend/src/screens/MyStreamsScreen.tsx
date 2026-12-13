@@ -148,6 +148,13 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
       {!loading && !error && myStreams.length === 0 && pending.length === 0 && (
         <p className="mt-6 text-sm text-text-muted">You haven&rsquo;t created any streams yet.</p>
       )}
+      {/* The pending list renders instantly from localStorage, so it can show
+          up well before the real on-chain streams finish their (network-bound)
+          check — without this, that gap reads as "the rest just vanished"
+          rather than "still loading." */}
+      {loading && (myStreams.length > 0 || pending.length > 0) && (
+        <p className="mt-6 text-sm text-text-muted">Loading the rest of your streams…</p>
+      )}
 
       <ul className="mt-6 flex flex-col gap-4">
         {pending.map((p) => (

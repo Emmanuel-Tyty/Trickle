@@ -47,3 +47,14 @@ export function koiosBaseUrl(): string | undefined {
   if (kind !== "koios") return undefined;
   return KOIOS_PROXY_PATH;
 }
+
+const EXPLORER_HOST: Record<Network, string> = {
+  preview: "preview.cardanoscan.io",
+  preprod: "preprod.cardanoscan.io",
+  mainnet: "cardanoscan.io",
+};
+
+/** A block-explorer link for a tx hash, on whichever network `VITE_NETWORK` is currently set to. */
+export function explorerTxUrl(txHash: string): string {
+  return `https://${EXPLORER_HOST[NETWORK]}/transaction/${txHash}`;
+}

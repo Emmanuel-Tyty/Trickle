@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { deserializeAddress, TxBuilder } from "@meshsdk/core";
 import { createStreamsParts, deriveSid, seedRef, type StreamRow } from "trickle-off-chain";
 
-import { createAppProvider, NETWORK, NETWORK_ID } from "../config.js";
+import { createAppProvider, explorerTxUrl, NETWORK, NETWORK_ID } from "../config.js";
 import { resolveClaimNetwork } from "../network.js";
 import { recordPending } from "../pendingActions.js";
 import { queryKeys, retryBuild } from "../queries.js";
@@ -18,11 +18,19 @@ import type { WalletState } from "../wallet.js";
  */
 const DEFAULT_BATCH_SIZE = 10;
 const DEFAULT_RECOVERY_DAYS = 90;
+/**
+ * A start time right at (or barely after) "now" can slip into the past by
+ * the time the transaction actually confirms — wallet signing, submission,
+ * and block inclusion all take real time. Requiring a minimum gap from now
+ * keeps a stream's own declared schedule honest relative to when it can
+ * actually land on-chain.
+ */
+const MIN_START_BUFFER_MS = 20 * 60 * 1000;
 
 type DraftRow = {
   recipientAddress: string;
-  lovelace: string;
-  startTime: string; // datetime-local value
+  ada: string;
+  startTime: string; // datetime-local value — the browser renders/parses this in the user's own local time
   endTime: string;
 };
 
@@ -30,15 +38,30 @@ type RowError = { row: number; message: string };
 
 type BatchStatus = { index: number; status: "pending" | "submitting" | "submitted" | "error"; txHash?: string; message?: string };
 
+/**
+ * A `datetime-local` input's value is interpreted as the browser's own
+ * local wall-clock time, not UTC — `date.toISOString().slice(0, 16)` (UTC
+ * components) assigned to one silently shows a time off by the local UTC
+ * offset. This formats using the date's own local components instead, so
+ * what's displayed is exactly what was intended, in the user's own
+ * timezone, with the UTC conversion happening only when the chain actually
+ * needs a timestamp (`Date.parse`, used throughout, already correctly
+ * treats an unqualified ISO string as local time on the way back).
+ */
+function toLocalDatetimeValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function emptyRow(): DraftRow {
   const now = new Date();
-  const start = new Date(now.getTime() + 2 * 60_000);
+  const start = new Date(now.getTime() + MIN_START_BUFFER_MS + 5 * 60_000);
   const end = new Date(now.getTime() + 30 * 24 * 60 * 60_000);
   return {
     recipientAddress: "",
-    lovelace: "",
-    startTime: start.toISOString().slice(0, 16),
-    endTime: end.toISOString().slice(0, 16),
+    ada: "",
+    startTime: toLocalDatetimeValue(start),
+    endTime: toLocalDatetimeValue(end),
   };
 }
 
@@ -58,9 +81,9 @@ function validateRow(row: DraftRow, index: number, network: string): RowError | 
   } catch {
     return { row: index, message: "Not a valid Cardano address." };
   }
-  const lovelace = Number(row.lovelace);
-  if (!Number.isFinite(lovelace) || lovelace <= 0) {
-    return { row: index, message: "Amount must be a positive number of lovelace." };
+  const ada = Number(row.ada);
+  if (!Number.isFinite(ada) || ada <= 0) {
+    return { row: index, message: "Amount must be a positive number of ADA." };
   }
   const start = Date.parse(row.startTime);
   const end = Date.parse(row.endTime);
@@ -70,13 +93,22 @@ function validateRow(row: DraftRow, index: number, network: string): RowError | 
   if (start >= end) {
     return { row: index, message: "Start must be before end." };
   }
+  if (end <= Date.now()) {
+    return { row: index, message: "End time has already passed." };
+  }
+  if (start < Date.now() + MIN_START_BUFFER_MS) {
+    return {
+      row: index,
+      message: "Start must be at least 20 minutes from now, to allow time for the transaction to confirm.",
+    };
+  }
   return undefined;
 }
 
 function toStreamRow(row: DraftRow): StreamRow {
   return {
     recipientAddress: row.recipientAddress.trim(),
-    vesting: [{ policyId: "", assetName: "", total: BigInt(Math.round(Number(row.lovelace))) }],
+    vesting: [{ policyId: "", assetName: "", total: BigInt(Math.round(Number(row.ada) * 1_000_000)) }],
     startTime: Date.parse(row.startTime),
     endTime: Date.parse(row.endTime),
     recoveryTime: Date.parse(row.endTime) + DEFAULT_RECOVERY_DAYS * 24 * 60 * 60_000,
@@ -89,22 +121,36 @@ function chunk<T>(items: T[], size: number): T[][] {
   return out;
 }
 
-export function CreateScreen({ wallet }: { wallet: WalletState }) {
+export function CreateScreen({
+  wallet,
+  onViewMyStreams,
+}: {
+  wallet: WalletState;
+  onViewMyStreams: () => void;
+}) {
   const queryClient = useQueryClient();
   const [rows, setRows] = useState<DraftRow[]>([emptyRow()]);
   const [submitting, setSubmitting] = useState(false);
   const [batches, setBatches] = useState<BatchStatus[]>([]);
+  const [completedCount, setCompletedCount] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
 
+  // Starting a fresh batch (editing again after a completed submission)
+  // drops the success state — otherwise "2 streams created" would keep
+  // showing next to a form the user has already started changing.
   const updateRow = useCallback((index: number, patch: Partial<DraftRow>) => {
+    setBatches([]);
     setRows((rs) => rs.map((r, i) => (i === index ? { ...r, ...patch } : r)));
   }, []);
 
-  const addRow = useCallback(() => setRows((rs) => [...rs, emptyRow()]), []);
-  const removeRow = useCallback(
-    (index: number) => setRows((rs) => (rs.length > 1 ? rs.filter((_, i) => i !== index) : rs)),
-    [],
-  );
+  const addRow = useCallback(() => {
+    setBatches([]);
+    setRows((rs) => [...rs, emptyRow()]);
+  }, []);
+  const removeRow = useCallback((index: number) => {
+    setBatches([]);
+    setRows((rs) => (rs.length > 1 ? rs.filter((_, i) => i !== index) : rs));
+  }, []);
 
   const onCsvSelected = useCallback((file: File) => {
     Papa.parse<Record<string, string>>(file, {
@@ -112,14 +158,17 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
       skipEmptyLines: true,
       complete: (results) => {
         const parsed = results.data
-          .filter((r) => r.recipient && r.lovelace)
+          .filter((r) => r.recipient && r.ada)
           .map((r): DraftRow => ({
             recipientAddress: r.recipient!.trim(),
-            lovelace: r.lovelace!.trim(),
-            startTime: r.start ? new Date(r.start).toISOString().slice(0, 16) : emptyRow().startTime,
-            endTime: r.end ? new Date(r.end).toISOString().slice(0, 16) : emptyRow().endTime,
+            ada: r.ada!.trim(),
+            startTime: r.start ? toLocalDatetimeValue(new Date(r.start)) : emptyRow().startTime,
+            endTime: r.end ? toLocalDatetimeValue(new Date(r.end)) : emptyRow().endTime,
           }));
-        if (parsed.length > 0) setRows(parsed);
+        if (parsed.length > 0) {
+          setBatches([]);
+          setRows(parsed);
+        }
       },
     });
   }, []);
@@ -127,7 +176,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
   const errors = rows
     .map((row, i) => validateRow(row, i, NETWORK))
     .filter((e): e is RowError => e !== undefined);
-  const totalLovelace = rows.reduce((sum, r) => sum + (Number(r.lovelace) || 0), 0);
+  const totalAda = rows.reduce((sum, r) => sum + (Number(r.ada) || 0), 0);
   const batchGroups = chunk(rows, DEFAULT_BATCH_SIZE);
 
   const submit = useCallback(async () => {
@@ -135,10 +184,12 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
     setSubmitting(true);
     const initial: BatchStatus[] = batchGroups.map((_, i) => ({ index: i, status: "pending" }));
     setBatches(initial);
+    const streamCount = rows.length;
 
     const { pubKeyHash: lockerPubKeyHash } = deserializeAddress(wallet.address!);
     const provider = createAppProvider();
     const network = await resolveClaimNetwork();
+    let failed = false;
 
     for (let i = 0; i < batchGroups.length; i++) {
       setBatches((bs) => bs.map((b) => (b.index === i ? { ...b, status: "submitting" } : b)));
@@ -178,6 +229,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
         });
         void queryClient.invalidateQueries({ queryKey: queryKeys.myStreamSids(NETWORK_ID) });
       } catch (e) {
+        failed = true;
         setBatches((bs) =>
           bs.map((b) =>
             b.index === i
@@ -189,7 +241,16 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
       }
     }
     setSubmitting(false);
-  }, [wallet.wallet, wallet.address, errors.length, batchGroups]);
+    if (!failed) {
+      // Clear the form so the submit button can't look re-clickable over
+      // now-stale data — the success banner (keyed off `batches`, which
+      // stays populated) takes its place until the user starts a new entry.
+      setCompletedCount(streamCount);
+      setRows([emptyRow()]);
+    }
+  }, [wallet.wallet, wallet.address, errors.length, batchGroups, rows.length]);
+
+  const allSubmitted = batches.length > 0 && batches.every((b) => b.status === "submitted");
 
   if (!wallet.address) {
     return (
@@ -243,7 +304,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
             e.target.value = "";
           }}
         />
-        <p className="text-sm text-text-muted">Columns: recipient, lovelace, start, end</p>
+        <p className="text-sm text-text-muted">Columns: recipient, ada, start, end</p>
       </div>
 
       <div className="mt-6 overflow-x-auto">
@@ -258,9 +319,9 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
           <thead>
             <tr className="border-b border-line text-left text-text-muted">
               <th className="py-2 pr-3 font-medium">Recipient</th>
-              <th className="py-2 pr-3 font-medium">Lovelace</th>
-              <th className="py-2 pr-3 font-medium">Start</th>
-              <th className="py-2 pr-3 font-medium">End</th>
+              <th className="py-2 pr-3 font-medium">ADA</th>
+              <th className="py-2 pr-3 font-medium">Start (your local time)</th>
+              <th className="py-2 pr-3 font-medium">End (your local time)</th>
               <th className="py-2 font-medium">
                 <span className="sr-only">Remove</span>
               </th>
@@ -287,16 +348,17 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
                     />
                   </td>
                   <td className="py-2 pr-3">
-                    <label className="sr-only" htmlFor={`lovelace-${i}`}>
-                      Lovelace, row {i + 1}
+                    <label className="sr-only" htmlFor={`ada-${i}`}>
+                      ADA, row {i + 1}
                     </label>
                     <input
-                      id={`lovelace-${i}`}
+                      id={`ada-${i}`}
                       type="number"
-                      inputMode="numeric"
-                      min={1}
-                      value={row.lovelace}
-                      onChange={(e) => updateRow(i, { lovelace: e.target.value })}
+                      inputMode="decimal"
+                      min={0.000001}
+                      step="any"
+                      value={row.ada}
+                      onChange={(e) => updateRow(i, { ada: e.target.value })}
                       className={`w-full rounded-sm border bg-surface px-2 py-1.5 font-mono text-xs tabular-nums focus-visible:outline-2 focus-visible:outline-accent ${rowError ? "border-danger" : "border-line"}`}
                     />
                   </td>
@@ -355,21 +417,39 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
         Add row
       </button>
 
-      <div className="mt-8 rounded-lg border border-line bg-surface p-6">
-        <p className="text-sm text-text-muted">
-          {rows.length} stream{rows.length === 1 ? "" : "s"}, {formatAda(totalLovelace)} ADA total,{" "}
-          {batchGroups.length} transaction{batchGroups.length === 1 ? "" : "s"}
-          {batchGroups.length > 1 && ` (max ${DEFAULT_BATCH_SIZE} streams per transaction)`}
-        </p>
-        <button
-          type="button"
-          disabled={submitting || errors.length > 0}
-          onClick={() => void submit()}
-          className="mt-4 cursor-pointer rounded-sm bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong disabled:cursor-default disabled:bg-line disabled:text-text-muted"
-        >
-          {submitting ? "Creating…" : "Create streams"}
-        </button>
-      </div>
+      {allSubmitted ? (
+        <div className="mt-8 rounded-lg border border-accent bg-surface p-6">
+          <p className="text-sm font-medium text-accent-strong">
+            {completedCount} stream{completedCount === 1 ? "" : "s"} created.
+          </p>
+          <p className="mt-1 text-sm text-text-muted">
+            It can take a few seconds to show up while the chain indexes it.
+          </p>
+          <button
+            type="button"
+            onClick={onViewMyStreams}
+            className="mt-4 cursor-pointer rounded-sm bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong"
+          >
+            View in My streams
+          </button>
+        </div>
+      ) : (
+        <div className="mt-8 rounded-lg border border-line bg-surface p-6">
+          <p className="text-sm text-text-muted">
+            {rows.length} stream{rows.length === 1 ? "" : "s"}, {totalAda.toLocaleString(undefined, { maximumFractionDigits: 6 })} ADA total,{" "}
+            {batchGroups.length} transaction{batchGroups.length === 1 ? "" : "s"}
+            {batchGroups.length > 1 && ` (max ${DEFAULT_BATCH_SIZE} streams per transaction)`}
+          </p>
+          <button
+            type="button"
+            disabled={submitting || errors.length > 0}
+            onClick={() => void submit()}
+            className="mt-4 cursor-pointer rounded-sm bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong disabled:cursor-default disabled:bg-line disabled:text-text-muted"
+          >
+            {submitting ? "Creating…" : "Create streams"}
+          </button>
+        </div>
+      )}
 
       {batches.length > 0 && (
         <ul className="mt-6 flex flex-col gap-2">
@@ -379,7 +459,19 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
               {b.status === "pending" && <span className="text-text-muted">waiting</span>}
               {b.status === "submitting" && <span className="text-text-muted">submitting…</span>}
               {b.status === "submitted" && (
-                <span className="text-accent-strong">submitted — {b.txHash?.slice(0, 16)}…</span>
+                <span className="text-accent-strong">
+                  submitted —{" "}
+                  {b.txHash && (
+                    <a
+                      href={explorerTxUrl(b.txHash)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="underline hover:text-accent-strong"
+                    >
+                      {b.txHash.slice(0, 16)}…
+                    </a>
+                  )}
+                </span>
               )}
               {b.status === "error" && <span className="text-danger">{b.message}</span>}
             </li>
@@ -388,8 +480,4 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
       )}
     </section>
   );
-}
-
-function formatAda(lovelace: number): string {
-  return (lovelace / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
