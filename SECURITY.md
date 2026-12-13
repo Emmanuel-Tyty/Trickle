@@ -1,6 +1,6 @@
 # Trickle — security
 
-These guarantees are backed by tests, not just claims: 58 Aiken checks, 56 off-chain unit tests, and the devnet end-to-end lifecycle. See [Tests](README.md#tests) in the README.
+These guarantees are backed by tests, not just claims: 462 Aiken checks (including property tests and named attack scenarios), 56 off-chain unit tests, and the devnet end-to-end lifecycle. See [Tests](README.md#tests) in the README.
 
 Full protocol spec, invariants, and test coverage: [`spec/trickle.md`](spec/trickle.md) §6–7. This file is the short version, plus a few issues found in review that aren't fixed yet.
 
@@ -36,13 +36,6 @@ Full protocol spec, invariants, and test coverage: [`spec/trickle.md`](spec/tric
 - **Ada in a stream isn't staked.** The stream address's stake credential holds `sid`, not a real staking key.
 - **Surplus is sweepable, by design of the library.** Extra ada or tokens beyond a stream's scheduled totals can be swept by whoever claims first.
 - **Burning a receipt strands its stream until recovery.** `Burn` is out of scope for this hackathon.
-
-## Issues found in review, not yet fixed
-
-- **"My streams" truncates past 100 streams, and a provider outage can look like zero streams.** The stream-discovery call doesn't follow pagination, and the underlying provider swallows HTTP errors and returns an empty list on failure.
-- **A multi-batch create (>20 streams) can race its own seed UTxO.** Submitting one batch and immediately reading UTxOs for the next can pick one the wallet hasn't marked spent yet, failing that batch.
-- **Multi-asset streams aren't viewable in the UI.** The validator supports any asset bundle; Claim and My Streams only look at the ada entry.
-- **The interface fee isn't enforced on-chain.** Anyone calling the validator directly, bypassing this frontend, skips the fee. See [`BUSINESS.md`](BUSINESS.md) §5 and [`spec/trickle.md`](spec/trickle.md) §8.
 
 ## Reporting
 

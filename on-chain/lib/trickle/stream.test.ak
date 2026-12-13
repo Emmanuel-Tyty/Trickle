@@ -1,5 +1,6 @@
 //// Tests for `trickle/stream`'s M3–M9 checks.
 
+use aiken/fuzz
 use cardano/address.{Credential, Script, VerificationKey}
 use cardano/assets.{Assets, from_asset, from_lovelace, merge}
 use cardano/transaction.{InlineDatum, NoDatum, Output}
@@ -154,4 +155,40 @@ test fail_datum_hash_not_inline() fail {
       datum: NoDatum,
     }
   stream.stream_output_well_formed([output], sid, beneficiary)
+}
+
+// ------------------------------------------- property: random amount + dates
+
+const schedule_inputs: Fuzzer<(Int, Int, Int, Int)> = {
+  let total <- fuzz.and_then(fuzz.int_between(1, 1_000_000_000))
+  let start <- fuzz.and_then(fuzz.int_between(-1_000_000, 1_000_000))
+  let end <- fuzz.and_then(fuzz.int_between(-1_000_000, 1_000_000))
+  let recovery <- fuzz.and_then(fuzz.int_between(-1_000_000, 1_000_000))
+  fuzz.constant((total, start, end, recovery))
+}
+
+/// A correctly funded, well-formed single-asset stream is accepted for any
+/// sampled lovelace amount and any sampled `start`/`end`/`recovery`
+/// ordering that actually satisfies `start < end < recovery` (M6) — and
+/// rejected whenever that ordering doesn't hold (`start >= end` or
+/// `end >= recovery`), regardless of amount. The property ties M6 and the
+/// funding check (M8) together across the full sampled range, rather than
+/// the handful of fixed values the tests above check individually.
+test prop_well_formed_random_amount_and_dates(args via schedule_inputs) {
+  let (total, start, end, recovery) = args
+  let datum =
+    VestingDatum {
+      ..good_datum(),
+      vesting: [VestedAsset { policy: "", name: "", total }],
+      start_time: start,
+      end_time: end,
+      recovery_time: recovery,
+    }
+  let output = output_at_sid(datum, from_lovelace(total))
+  let well_formed = stream.stream_output_well_formed([output], sid, beneficiary)
+  if start < end && end < recovery {
+    well_formed
+  } else {
+    !well_formed
+  }
 }

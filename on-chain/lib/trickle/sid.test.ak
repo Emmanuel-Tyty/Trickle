@@ -53,3 +53,31 @@ test prop_sid_derivation_never_collides(args via inputs) {
     sid.derive(seed_a, 0) != sid.derive(seed_b, 0)
   }
 }
+
+// ------------------------------------------- property: full (seed, i) pairs
+
+const full_pair_inputs: Fuzzer<(ByteArray, Int, Int, ByteArray, Int, Int)> = {
+  let tx_a <- fuzz.and_then(fuzz.bytearray_between(32, 32))
+  let idx_a <- fuzz.and_then(fuzz.int_between(0, 65535))
+  let i_a <- fuzz.and_then(fuzz.int_between(0, 65535))
+  let tx_b <- fuzz.and_then(fuzz.bytearray_between(32, 32))
+  let idx_b <- fuzz.and_then(fuzz.int_between(0, 65535))
+  let i_b <- fuzz.and_then(fuzz.int_between(0, 65535))
+  fuzz.constant((tx_a, idx_a, i_a, tx_b, idx_b, i_b))
+}
+
+/// The general case the test above only partially covers (it always
+/// compares at `i = 0`): two `(seed, i)` pairs, with both halves sampled
+/// independently — different seeds at any `i`, or the *same* seed at
+/// different `i`s — never derive the same `sid` unless the whole pair is
+/// identical.
+test prop_sid_derivation_never_collides_full_pair(args via full_pair_inputs) {
+  let (tx_a, idx_a, i_a, tx_b, idx_b, i_b) = args
+  let seed_a = OutputReference { transaction_id: tx_a, output_index: idx_a }
+  let seed_b = OutputReference { transaction_id: tx_b, output_index: idx_b }
+  if seed_a == seed_b && i_a == i_b {
+    True
+  } else {
+    sid.derive(seed_a, i_a) != sid.derive(seed_b, i_b)
+  }
+}

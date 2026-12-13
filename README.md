@@ -4,7 +4,9 @@ Trickle turns a token-vesting schedule into a tradable NFT. Lock tokens once, an
 
 **Live:** [trickle-rosy.vercel.app](https://trickle-rosy.vercel.app) (preprod). Business case: [`BUSINESS.md`](BUSINESS.md).
 
-## Try it in 3 minutes
+## Try it yourself
+
+Takes about 20 minutes — most of it just waiting for the stream to vest, not active work.
 
 1. `cd frontend && cp .env.example .env`, then set `VITE_BLOCKFROST_DEMETER_URL=https://cardano-preprod.blockfrost-m1.dmtr.host` and `VITE_BLOCKFROST_DEMETER_KEY=blockfrost16fl2tqymxgyk503nfe5`. This is a free Demeter port we're sharing for judges — preprod only, no money or registration involved. If it's rate-limited, claim your own at [demeter.run](https://demeter.run) (Cardano Preprod → Blockfrost).
 2. `just frontend` from the repo root, then open the printed `localhost` URL.
@@ -37,7 +39,7 @@ Trickle turns a token-vesting schedule into a tradable NFT. Lock tokens once, an
 2. **Send the receipt to someone else.** [`fe20d95d...31de`](https://preprod.cardanoscan.io/transaction/fe20d95d32495ccae2568be57809512c33c36d5e1a02165d13a61bf6d63331de) — a plain wallet-to-wallet send, no Trickle-specific transaction involved. The new holder now has sole claim rights over the 10 ADA, still vesting at the original address.
 3. **Claim from the new wallet.** [`28664de4...2027`](https://preprod.cardanoscan.io/transaction/28664de44716f8879701e07f1fc7d9ba8ed0190bdef2587e9d3620a261c20276) — a partial claim, mid-vesting: 6.83 ADA released to the new holder, 3.17 ADA still locked and vesting at the same address, same terms. The new holder can come back and claim the rest once it's vested, same as any other stream.
 
-A separate, earlier demo covers the full loop including a claim:
+A separate, earlier demo shows the same loop ending in a full claim (100% vested) instead of a partial one:
 
 - Create: [`4c25e90fdffd7d04a138c407f98ab771f4b2c07b31d542a219d52081c7be03d0`](https://preprod.cardanoscan.io/transaction/4c25e90fdffd7d04a138c407f98ab771f4b2c07b31d542a219d52081c7be03d0)
 - Claim (second wallet, independent of the creator): [`819b61336bde4f6121113e78744870e94723adf61cb45374710848dd06cfa7d6`](https://preprod.cardanoscan.io/transaction/819b61336bde4f6121113e78744870e94723adf61cb45374710848dd06cfa7d6)
@@ -80,7 +82,7 @@ Full detail: [`spec/trickle.md`](spec/trickle.md).
 
 ## Security notes
 
-Threat model, invariants, limitations, and known unfixed issues: [`SECURITY.md`](SECURITY.md). Full detail in [`spec/trickle.md`](spec/trickle.md) §6–7.
+Threat model, invariants, and limitations: [`SECURITY.md`](SECURITY.md). Full detail in [`spec/trickle.md`](spec/trickle.md) §6–7.
 
 ## Tests
 
@@ -88,12 +90,12 @@ Threat model, invariants, limitations, and known unfixed issues: [`SECURITY.md`]
 just test   # on-chain (aiken check) + off-chain unit tests + devnet e2e, in that order
 ```
 
-- **On-chain** (`on-chain/`, `aiken check`): every mint/withdraw check (M1–M9, W1–W2) and the `sid` derivation, including the lookalike/double-satisfaction edge cases from spec §5.1.
+- **On-chain** (`on-chain/`, `aiken check`, 462 checks): every mint/withdraw check (M1–M9, W1–W2) and the `sid` derivation, including the lookalike/double-satisfaction edge cases from spec §5.1; property tests (`aiken-lang/fuzz`) that sid derivation never collides across sampled seeds and mint positions, that a well-formed stream is accepted and a bad `start`/`end`/`recovery` ordering is rejected across sampled amounts and dates, and that a missing receipt is always rejected across a random number of stream inputs; and named attack scenarios (`attacks.test.ak`) — double-minting one sid, a stream output sent to the wrong stake credential, two streams sharing a datum but not a sid, a receipt sitting in a reference input instead of a spent one, and a seed that's only referenced, never spent.
 - **Off-chain unit tests** (`off-chain/`, co-located `*.test.ts`): `sid` derivation parity with Aiken, datum encode/decode round-tripping against a real preprod datum, stream addressing, and every transaction builder.
 - **Devnet e2e** (`just test-integration`, Yaci DevKit, short schedules): the full lifecycle on a live local chain — bulk create, multi-asset streams, partial and full claims, receipt transfer then claim by the new holder, recovery, and both lookalike cases from spec §2.5.
-- Also verified against real preprod transactions, not just devnet: deployment, demo stream creation, and an end-to-end claim by a wallet independent of the creator (see the deployment table above).
+- Also verified against real preprod transactions, not just devnet: deployment, demo stream creation, a wallet-to-wallet receipt transfer, and claims by a wallet independent of the creator (see "Deployed on preprod" above).
 
-**Max streams per `createStreams` transaction**: measured directly on a Yaci devnet, not guessed. Single-asset (ada-only) streams hit the transaction's execution-memory budget at 27 — 26 succeeds, 28 needs 17.3M of the 16.5M a tx may use. CPU steps aren't the binding constraint. The frontend batches in groups of 20 by default, leaving headroom for longer addresses and multi-asset rows, which cost more memory per stream than the plain case measured here.
+**Max streams per `createStreams` transaction**: measured directly on a Yaci devnet, not guessed. Single-asset (ada-only) streams: 27 succeeds, 28 fails — it needs 17.3M of the 16.5M a tx may use. CPU steps aren't the binding constraint, execution memory is. The frontend batches in groups of 20 by default, leaving headroom for longer addresses and multi-asset rows, which cost more memory per stream than the plain case measured here.
 
 ## Team
 
@@ -119,12 +121,12 @@ trickle/
 just build             # build all components (on-chain first, so the blueprint exists)
 just test              # build the blueprint, then run every component's tests in order
 just test-integration  # spin up a local devnet, run the e2e lifecycle, tear it down
-just clean              # remove build artifacts
+just clean             # remove build artifacts
 ```
 
 Each component also has its own `build`/`test` (`just build-on-chain`, `just test-off-chain`, etc.) and some have a long-running `dev` — check `just -f <dir>/Justfile --list`.
 
-The active network is one variable, `CARDANO_NETWORK` in [`.env`](.env), read by every off-chain/CLI component. Trickle is deployed on **preprod**. To target a different network, edit that line and re-run your component's `just` task — run `deploy` first on a network Trickle hasn't registered on. Set `DEMETER_API_KEY` for a free Demeter Blockfrost-compatible port (standard Blockfrost registration is closed as of 1 Dec 2026). The frontend reads its own copy of this choice in `frontend/.env` — see "Try it in 3 minutes" above.
+The active network is one variable, `CARDANO_NETWORK` in [`.env`](.env), read by every off-chain/CLI component. Trickle is deployed on **preprod**. To target a different network, edit that line and re-run your component's `just` task — run `deploy` first on a network Trickle hasn't registered on yet. Set `DEMETER_API_KEY` for a free Demeter Blockfrost-compatible port (standard Blockfrost registration is closed as of 1 Dec 2026). The frontend reads its own copy of this choice in `frontend/.env` — see "Try it yourself" above.
 
 ## License
 

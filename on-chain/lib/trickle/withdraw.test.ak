@@ -1,5 +1,7 @@
 //// Tests for `trickle/withdraw`'s W1–W2 checks.
 
+use aiken/collection/list
+use aiken/fuzz
 use cardano/address.{
   Address, Credential, Inline, Script, VerificationKey, from_verification_key,
 }
@@ -142,4 +144,21 @@ test ok_non_trickle_vesting_input_is_ignored() {
 
 test ok_non_vesting_input_is_ignored() {
   withdraw.satisfied([receipt_input(sid)], beneficiary(), h)
+}
+
+// --------------------------- property: missing receipt, random stream count
+
+const stream_sids: Fuzzer<List<ByteArray>> =
+  fuzz.set_between(fuzz.bytearray_between(28, 28), 1, 6)
+
+/// With a random, non-empty set of distinct sids (so no two stream inputs
+/// collide), each turned into its own stream input for this beneficiary,
+/// and *no* receipt among the transaction's inputs at all — `satisfied`
+/// rejects every time, regardless of how many stream inputs there are.
+/// W2's receipt-presence check is per-sid, so leaving all of them unmet is
+/// the one case that must never pass no matter the count.
+test prop_rejects_missing_receipt_for_any_stream_count(sids via stream_sids) {
+  let streams =
+    list.map(sids, fn(s) { stream_input(vesting.stream_address(s), beneficiary()) })
+  !withdraw.satisfied(streams, beneficiary(), h)
 }
