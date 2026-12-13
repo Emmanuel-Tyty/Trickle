@@ -135,7 +135,14 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
         </p>
         <button
           type="button"
-          onClick={() => void sidsQuery.refetch()}
+          onClick={() => {
+            void sidsQuery.refetch();
+            // `canonicalQuery` caches settled results forever (staleTime:
+            // Infinity) — a plain `refetch()` bypasses that and re-checks
+            // chain state directly, so a counterparty's claim/recover
+            // elsewhere shows up here without a manual cache clear.
+            void canonicalQuery.refetch();
+          }}
           disabled={sidsQuery.isFetching}
           className="cursor-pointer rounded-sm border border-line px-3 py-1.5 text-sm font-medium transition-colors duration-150 hover:bg-bg disabled:cursor-default disabled:opacity-60"
         >

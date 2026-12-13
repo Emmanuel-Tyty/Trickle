@@ -18,6 +18,15 @@ export type Network = "preview" | "preprod" | "mainnet";
 export const NETWORK: Network = (import.meta.env.VITE_NETWORK as Network) || "preprod";
 export const NETWORK_ID: 0 | 1 = NETWORK === "mainnet" ? 1 : 0;
 
+// spec/trickle.md §7 documents this app as refusing mainnet — this is the
+// actual enforcement of that, not just the wallet-vs-configured-network
+// check in wallet.ts (which only catches a mismatch, not a deliberate
+// mainnet config). This code is unaudited and hackathon-built; running it
+// against mainnet funds is explicitly out of scope.
+if (NETWORK === "mainnet") {
+  throw new Error("Trickle refuses to run against mainnet — this build is unaudited and preprod/preview-only.");
+}
+
 export type AppProvider = BlockfrostProvider;
 
 type ProviderConfig =
@@ -105,12 +114,24 @@ export function explorerTxUrl(txHash: string): string {
 export function feeBps(): number {
   const raw = (import.meta.env.VITE_FEE_BPS as string | undefined)?.trim();
   const parsed = raw ? Number(raw) : NaN;
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 50;
+  // Integer only (BigInt(feeBps()) below throws on a fraction) and capped
+  // at 10_000 (100%) — a misconfigured value degrades to the 50bps default
+  // rather than corrupting every create transaction's fee.
+  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 10_000 ? parsed : 50;
 }
 
-/** Fee lovelace for a given locked-ada amount, at the current `feeBps()` rate. */
+/**
+ * Fee lovelace for a given locked-ada amount, at the current `feeBps()`
+ * rate — zeroed out below Cardano's ~1 ADA min-UTxO floor instead of
+ * producing a sub-floor output that would make the *whole* create
+ * transaction fail on submit (`OutputTooSmallUTxO`). Confirmed directly:
+ * at the 0.5% default, any batch locking under ~200 ADA produces exactly
+ * that — including this app's own demo streams (5/3 ADA).
+ */
+const MIN_UTXO_LOVELACE = 1_000_000n;
 export function feeLovelaceFor(lockedLovelace: bigint): bigint {
-  return (lockedLovelace * BigInt(feeBps())) / 10_000n;
+  const fee = (lockedLovelace * BigInt(feeBps())) / 10_000n;
+  return fee >= MIN_UTXO_LOVELACE ? fee : 0n;
 }
 
 /**

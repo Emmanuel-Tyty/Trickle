@@ -37,8 +37,15 @@ export default defineConfig(() => {
       // `SubCborRef` extends `CborString` from a sibling module whose CJS
       // export isn't populated yet at that point under Rollup's default
       // commonjs interop — confirmed via the exact bundled code at the
-      // crash site.
-      commonjsOptions: { transformMixedEsModules: true },
+      // crash site. `transformMixedEsModules` alone wasn't enough — still
+      // reproduced on a real deployed build (confirmed directly, same
+      // "Class extends value undefined" crash). `strictRequires: true`
+      // makes `@rollup/plugin-commonjs` wrap every CJS module in a real
+      // lazy function closure (matching Node's actual `require` semantics)
+      // instead of hoisting/statically reordering — the circular pair then
+      // resolves correctly because neither side's export is read before
+      // it's actually called, same as it would under plain Node.
+      commonjsOptions: { transformMixedEsModules: true, strictRequires: true },
     },
   };
 });

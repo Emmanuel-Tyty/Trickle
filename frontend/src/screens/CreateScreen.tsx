@@ -219,7 +219,7 @@ export function CreateScreen({
         if (!seed) throw new Error("No UTxOs available in your wallet.");
 
         const streamRows = batchGroups[i]!.map(toStreamRow);
-        const parts = createStreamsParts({ seed, lockerPubKeyHash, rows: streamRows });
+        const parts = createStreamsParts({ seed, lockerPubKeyHash, rows: streamRows, networkId: NETWORK_ID });
 
         // Interface fee (BUSINESS.md §5) — a percentage of this batch's own
         // locked ada, off-chain only (no validator change, see
