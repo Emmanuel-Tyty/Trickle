@@ -185,7 +185,7 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
                     type="button"
                     disabled={recState === "pending" || recState === "done"}
                     onClick={() => recover.mutate(stream)}
-                    className="cursor-pointer rounded-sm bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong disabled:cursor-default disabled:opacity-60"
+                    className="cursor-pointer rounded-sm bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong disabled:cursor-default disabled:bg-line disabled:text-text-muted"
                   >
                     {recState === "pending" ? "Recovering…" : recState === "done" ? "Recovered" : "Recover remainder"}
                   </button>

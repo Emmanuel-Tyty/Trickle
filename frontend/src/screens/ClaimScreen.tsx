@@ -198,7 +198,7 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
                   type="button"
                   disabled={status === "claiming" || vestedAda === 0n}
                   onClick={() => claim.mutate(stream)}
-                  className="cursor-pointer rounded-[var(--radius-sm)] bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong disabled:cursor-default disabled:opacity-60"
+                  className="cursor-pointer rounded-[var(--radius-sm)] bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong disabled:cursor-default disabled:bg-line disabled:text-text-muted"
                 >
                   {status === "claiming" ? "Claiming…" : fullyVested ? "Claim all" : "Claim vested"}
                 </button>

@@ -32,6 +32,15 @@
   color-scheme: light;
 }
 
+html,
+body {
+  /* Wide content (the Create table) scrolls inside its own
+     `overflow-x-auto` container — confirmed directly that without this,
+     the table's intrinsic width still forced the whole page to scroll
+     horizontally on narrow viewports regardless of that container. */
+  overflow-x: hidden;
+}
+
 body {
   background: var(--color-bg);
   color: var(--color-text);

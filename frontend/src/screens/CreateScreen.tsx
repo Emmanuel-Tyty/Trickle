@@ -283,7 +283,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
                       value={row.recipientAddress}
                       onChange={(e) => updateRow(i, { recipientAddress: e.target.value })}
                       placeholder={`${networkPrefix(NETWORK)}…`}
-                      className="w-full rounded-sm border border-line bg-surface px-2 py-1.5 font-mono text-xs focus-visible:outline-2 focus-visible:outline-accent"
+                      className={`w-full rounded-sm border bg-surface px-2 py-1.5 font-mono text-xs focus-visible:outline-2 focus-visible:outline-accent ${rowError ? "border-danger" : "border-line"}`}
                     />
                   </td>
                   <td className="py-2 pr-3">
@@ -297,7 +297,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
                       min={1}
                       value={row.lovelace}
                       onChange={(e) => updateRow(i, { lovelace: e.target.value })}
-                      className="w-full rounded-sm border border-line bg-surface px-2 py-1.5 font-mono text-xs tabular-nums focus-visible:outline-2 focus-visible:outline-accent"
+                      className={`w-full rounded-sm border bg-surface px-2 py-1.5 font-mono text-xs tabular-nums focus-visible:outline-2 focus-visible:outline-accent ${rowError ? "border-danger" : "border-line"}`}
                     />
                   </td>
                   <td className="py-2 pr-3">
@@ -309,7 +309,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
                       type="datetime-local"
                       value={row.startTime}
                       onChange={(e) => updateRow(i, { startTime: e.target.value })}
-                      className="w-full rounded-sm border border-line bg-surface px-2 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-accent"
+                      className={`w-full rounded-sm border bg-surface px-2 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-accent ${rowError ? "border-danger" : "border-line"}`}
                     />
                   </td>
                   <td className="py-2 pr-3">
@@ -321,7 +321,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
                       type="datetime-local"
                       value={row.endTime}
                       onChange={(e) => updateRow(i, { endTime: e.target.value })}
-                      className="w-full rounded-sm border border-line bg-surface px-2 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-accent"
+                      className={`w-full rounded-sm border bg-surface px-2 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-accent ${rowError ? "border-danger" : "border-line"}`}
                     />
                   </td>
                   <td className="py-2">
@@ -365,7 +365,7 @@ export function CreateScreen({ wallet }: { wallet: WalletState }) {
           type="button"
           disabled={submitting || errors.length > 0}
           onClick={() => void submit()}
-          className="mt-4 cursor-pointer rounded-sm bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong disabled:cursor-default disabled:opacity-60"
+          className="mt-4 cursor-pointer rounded-sm bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong disabled:cursor-default disabled:bg-line disabled:text-text-muted"
         >
           {submitting ? "Creating…" : "Create streams"}
         </button>
