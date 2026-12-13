@@ -210,13 +210,30 @@ export function CreateScreen({
     const network = await resolveClaimNetwork();
     let failed = false;
 
+    // The wallet/indexer doesn't mark batch i's seed UTxO spent instantly —
+    // a plain re-read for batch i+1 can pick the same UTxO again and fail
+    // (`BadInputsUTxO`). Tracking what this run has already used locally,
+    // and retrying the read until a fresh one shows up, avoids depending
+    // on wallet-state staleness at all.
+    const usedSeeds = new Set<string>();
+    async function pickFreshSeed(builder: TxBuilder) {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const { utxos } = await retryBuild(() => builder.readPayer(wallet.wallet!));
+        const fresh = utxos.find((u) => !usedSeeds.has(`${u.txHash}#${u.outputIndex}`));
+        if (fresh) {
+          usedSeeds.add(`${fresh.txHash}#${fresh.outputIndex}`);
+          return fresh;
+        }
+        if (attempt < 5) await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+      }
+      throw new Error("No unused UTxOs available in your wallet — wait for the previous batch to confirm and retry.");
+    }
+
     for (let i = 0; i < batchGroups.length; i++) {
       setBatches((bs) => bs.map((b) => (b.index === i ? { ...b, status: "submitting" } : b)));
       try {
         const builder = new TxBuilder({ network, provider });
-        const { utxos } = await retryBuild(() => builder.readPayer(wallet.wallet!));
-        const seed = utxos[0];
-        if (!seed) throw new Error("No UTxOs available in your wallet.");
+        const seed = await pickFreshSeed(builder);
 
         const streamRows = batchGroups[i]!.map(toStreamRow);
         const parts = createStreamsParts({ seed, lockerPubKeyHash, rows: streamRows, networkId: NETWORK_ID });

@@ -215,6 +215,13 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
         {streams.map((stream) => {
           const totalAda = stream.datum.vesting.find((a) => a.policyId === "")?.total ?? 0n;
           const vestedAda = vestedQuantity(totalAda, stream.datum.startTime, stream.datum.endTime, now);
+          // The tx itself uses `now - 60_000` as its validity lower bound
+          // (spec §3.2, mirrored in the mutation below) — enabling Claim
+          // off plain `now` lets a user pay fees to submit a claim the
+          // validator computes as 0 vested at that earlier bound, right
+          // after `startTime`. Gating on the same basis the tx actually
+          // uses keeps the button accurate to what will really happen.
+          const vestedAtValidFrom = vestedQuantity(totalAda, stream.datum.startTime, stream.datum.endTime, now - 60_000);
           const status = rowStatus[stream.sid]?.status ?? "idle";
           const fullyVested = now >= stream.datum.endTime;
 
@@ -237,7 +244,7 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
               <div className="mt-4 flex items-center gap-3">
                 <button
                   type="button"
-                  disabled={status === "claiming" || vestedAda === 0n}
+                  disabled={status === "claiming" || vestedAtValidFrom === 0n}
                   onClick={() => claim.mutate(stream)}
                   className="cursor-pointer rounded-[var(--radius-sm)] bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong disabled:cursor-default disabled:bg-line disabled:text-text-muted"
                 >

@@ -4,7 +4,7 @@
 
 Cardano projects with token allocations need vesting, and the people holding those allocations can't move or sell the position while it's locked.
 
-Take Midnight's NIGHT token unlock as a concrete example: four tranches released over 360 days, through a custom one-off claim portal built just for that distribution. Each holder's unclaimed position is stuck to a single address — if they want liquidity before the tranche unlocks, there's no way to sell or transfer it, and if they lose access to that address, the position is gone. Every holder also has to track their own unlock dates and remember to come back and claim. This pattern repeats across any project doing vesting: investor allocations, team grants, launchpad distributions, payroll streams — the position is always non-transferable and the UX is always "build a bespoke portal and hope people remember to check it."
+Take Midnight's NIGHT token unlock as a concrete example: four tranches released over 360 days, through a custom one-off claim portal built just for that distribution. Each holder's unclaimed position is stuck to a single address — if they want liquidity before the tranche unlocks, there's no way to sell or transfer it. Every holder also has to track their own unlock dates and remember to come back and claim. This pattern repeats across any project doing vesting: investor allocations, team grants, launchpad distributions, payroll streams — the position is always non-transferable and the UX is always "build a bespoke portal and hope people remember to check it."
 
 ## 2. Product
 
@@ -19,8 +19,8 @@ Trickle turns a vesting schedule into a tradable NFT. Locking tokens once mints 
 ## 4. Evidence this is a real market
 
 - **Streamflow** (Solana): 1.3M+ users, 40,000+ projects using its vesting/streaming infrastructure. Revenue model is a flat fee plus a percentage of tokens locked — proof that projects will pay a protocol fee for vesting infrastructure rather than build their own.
-- **Sablier**: reports that 37% of its streams were transferred at least once — direct evidence that when a vesting position *can* be moved, a meaningful share of holders actually do it. That's the core bet Trickle is making, not a hypothetical.
-- **Cardano-specific gap**: no equivalent exists here yet. Vesting tools that do exist (DripDropz and similar) lock the position to an address, same as Midnight's portal — none make the claim itself a transferable asset.
+- **Sablier**: reports that 37% of its streams were created as transferable — direct evidence that a meaningful share of senders and recipients choose transferability when it's offered as an option, not a niche feature nobody picks. That's the core bet Trickle is making, not a hypothetical.
+- **Cardano-specific gap**: in our review we didn't find a Cardano tool that makes the claim itself a transferable asset — vesting tools that do exist (DripDropz and similar) lock the position to an address, same as Midnight's portal.
 
 ## 5. Revenue model
 
@@ -42,7 +42,7 @@ Trickle turns a vesting schedule into a tradable NFT. Locking tokens once mints 
 - *Catalyst / Cardano Foundation grants* — justified because the core vesting logic sits on an open, audited library (ContractsLibrary) and benefits the ecosystem broadly, not just Trickle's own usage.
 - *Partnership grants* from launchpads/DAOs who want vesting infra to exist and are willing to co-fund it for priority integration.
 
-Near-term priority: protocol fees (#1) prove the model and are easy to demo; launchpad integration (#2) is where Streamflow's actual revenue comes from and is the most credible answer to "how do we make money"; the marketplace fee (#3) is the differentiator worth naming even before it's built, since it's the one lever competitors can't copy without transferable receipts of their own.
+Near-term priority: protocol fees (#1) prove the model and are easy to demo; launchpad integration (#2) is where Streamflow's actual revenue comes from and is the most credible answer to "how do we make money"; the marketplace fee (#3) is worth naming even before it's built, since it's a lever that needs transferable receipts in the first place.
 
 ## 6. Honest risks
 
@@ -52,6 +52,10 @@ Near-term priority: protocol fees (#1) prove the model and are easy to demo; lau
 
 ## 7. Next steps
 
-- **On-chain fee**, enforced via the library's own settings validator (not just an off-chain interface fee) — so the fee can't be skipped by a project calling the contract directly instead of through our frontend.
-- **Tranches** (cliff + multiple unlock points), since pure linear vesting doesn't match every real-world schedule (Midnight's own NIGHT unlock, for instance, is tranche-based, not linear).
+Beyond the business case, the project itself demonstrates `cardano-init` composition, real-world use of `contracts-library-aiken`, Yaci DevKit integration testing, and a live preprod deployment — while documenting the real ecosystem friction hit along the way (Mesh's CBOR concurrency hazard, Koios's CORS/data gaps, the `publish` registration `withdraw-0` needs, the execution-memory batch limit) rather than hiding it.
+
+- **Native token (CNT) support in the UI.** The on-chain validator and `trickle-off-chain` already support an arbitrary asset bundle per stream — only the frontend restricts display/claim to ada. Wiring up asset selection and multi-asset display makes the core use case (project token vesting, launchpad allocations, payroll in stablecoins) real end-to-end, not just on-chain-capable.
+- **Receipt verification / "buyer inspector" view.** Since receipts are meant to be traded, a page where a buyer pastes a receipt's policy+asset (or `sid`) to see its canonical datum, authentic remaining value, and recovery time turns the existing lookalike protection (spec §2.5) into something a buyer can actually see and trust before paying — the security work becomes a visible product feature, not just an invariant in the code.
+- **On-chain fee + receipt burning.** Moving the fee check into `trickle.mint` itself (via the library's own settings validator) closes the frontend-only bypass; adding `Burn` support after a stream is exhausted lets holders reclaim the ~1.5 ADA locked in a spent receipt NFT instead of leaving it stranded.
+- **Tranches / cliffs**, since pure linear vesting doesn't match every real-world schedule (Midnight's own NIGHT unlock, for instance, is tranche-based, not linear) — and a lightweight indexer to replace the current global `fetchCollectionAssets`-style scan, removing the pagination/rate-limit ceiling that scan hits as stream count grows.
 - **Marketplace integration** for listing and selling receipts directly, rather than relying on a manual wallet-to-wallet transfer as the only way to realize liquidity.

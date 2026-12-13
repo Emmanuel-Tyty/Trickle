@@ -80,6 +80,12 @@ Known, deliberate limitations:
 - **Surplus is sweepable by design of the library.** Extra ada, extra quantity of a listed asset, or any unlisted token sitting at a stream's address beyond its scheduled totals can be swept by whoever claims first — this is the library's own behavior, not something Trickle adds or can close.
 - **Burning a receipt strands its stream until recovery.** `Burn` is out of scope for this hackathon (see the plan); a burned receipt leaves its stream's assets unclaimable until the original locker's `recovery_time`.
 
+**Known issues, not yet fixed** (found in review, flagged honestly rather than silently patched or hidden):
+
+- **"My streams" truncates past 100 streams, and a provider outage looks like zero streams.** `fetchCollectionAssets` doesn't follow pagination, and Mesh's `BlockfrostProvider` swallows the underlying HTTP error and returns an empty list instead of throwing — so a rate limit or outage currently reads as "you haven't created any streams yet" rather than a visible error.
+- **A multi-batch create (>20 streams) can race its own seed UTxO.** Each batch reads the wallet's UTxOs fresh via `readPayer`; submitting batch *N* and immediately reading for batch *N+1* can pick a UTxO the wallet/indexer hasn't yet marked spent, failing that batch (`BadInputsUTxO`). A failed batch also doesn't currently isolate itself from the rest of the submitted rows for a clean retry.
+- **Multi-asset (native-token) streams aren't viewable in the UI.** `trickle-off-chain` and the validator already support any asset bundle, but Claim/My Streams only ever look at the ada entry — a non-ada stream shows `0 / 0 ADA` with claim disabled.
+
 ## Tests
 
 ```bash

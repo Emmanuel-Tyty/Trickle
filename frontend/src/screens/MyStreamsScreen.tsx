@@ -30,7 +30,7 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
   const rest = blockfrostRest();
 
   const sidsQuery = useQuery({
-    ...myStreamSidsQueryOptions(provider, NETWORK_ID),
+    ...myStreamSidsQueryOptions(rest, NETWORK_ID),
     enabled: !!wallet.address,
   });
 
@@ -195,7 +195,14 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
         ))}
         {myStreams.map((stream) => {
           const vested = vestedQuantity(stream.lovelaceTotal, stream.datum.startTime, stream.datum.endTime, now);
-          const recoverable = now > stream.datum.recoveryTime;
+          // Recover's own tx uses `now - 60_000` as its validity lower
+          // bound (spec §3.2, mirrored in the mutation below) — gating the
+          // button on plain `now > recoveryTime` lets it enable up to a
+          // minute before the validator would actually accept the tx,
+          // since the tx's own lower bound would still land at or before
+          // `recoveryTime`. Add the same margin here so the button only
+          // enables once the real tx would succeed.
+          const recoverable = now - 60_000 > stream.datum.recoveryTime;
           const recState = recovering[stream.sid];
 
           return (

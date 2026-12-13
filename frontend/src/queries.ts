@@ -10,7 +10,6 @@ import type { BrowserWallet, UTxO } from "@meshsdk/core";
 import { decodeVestingDatum, streamAddress, trickleScriptHash } from "trickle-off-chain";
 import type { VestingDatum } from "@contracts-library/meshjs";
 
-import type { AppProvider } from "./config.js";
 import { CANONICAL_STALE_TIME, LIVE_REFETCH_INTERVAL, pendingBackoffMs } from "./queryClient.js";
 import { throughBreaker } from "./dataBreaker.js";
 
@@ -101,14 +100,34 @@ export const claimHistoryQueryOptions = (rest: BlockfrostRest, sid: string, netw
   staleTime: 15_000,
 });
 
-/** Every sid ever minted under Trickle's policy (candidates for "my streams" — filtered by locker afterward). */
-export const myStreamSidsQueryOptions = (provider: AppProvider, networkId: 0 | 1) => ({
+/**
+ * Every sid ever minted under Trickle's policy (candidates for "my
+ * streams" — filtered by locker afterward). Reads Blockfrost's
+ * `/assets/policy/{h}` directly rather than through Mesh's
+ * `fetchCollectionAssets` — confirmed directly that Mesh's wrapper (a) never
+ * follows pagination past its first 100-asset page, so streams beyond the
+ * 100th silently vanish from "My streams", and (b) swallows the underlying
+ * HTTP error and returns an empty list on failure, which `throughBreaker`
+ * then reads as a *success* (defeating the breaker) and the UI reads as
+ * "you haven't created any streams yet" during a real outage. Reading the
+ * endpoint raw fixes both: real pagination, and a real thrown error.
+ */
+export const myStreamSidsQueryOptions = (rest: BlockfrostRest, networkId: 0 | 1) => ({
   queryKey: queryKeys.myStreamSids(networkId),
   queryFn: () =>
     throughBreaker(async () => {
       const h = trickleScriptHash();
-      const collection = await provider.fetchCollectionAssets(h);
-      return sidsFromCollectionUnits(collection.assets.map((a) => a.unit));
+      const units: string[] = [];
+      for (let page = 1; ; page++) {
+        const res = await fetch(`${rest.baseUrl}/assets/policy/${h}?page=${page}`, { headers: rest.headers });
+        if (res.status === 404) break; // no assets under this policy yet
+        if (!res.ok) throw new Error(`Blockfrost /assets/policy/${h} returned HTTP ${res.status}`);
+        const rows = (await res.json()) as { asset: string }[];
+        if (rows.length === 0) break;
+        units.push(...rows.map((r) => r.asset));
+        if (rows.length < 100) break; // last page
+      }
+      return sidsFromCollectionUnits(units);
     }),
   staleTime: LIVE_REFETCH_INTERVAL,
   refetchInterval: LIVE_REFETCH_INTERVAL,
@@ -283,14 +302,13 @@ export async function retryBuild<T>(fn: () => Promise<T>, attempts = 3): Promise
  */
 export async function prefetchWalletData(
   queryClient: QueryClient,
-  provider: AppProvider,
   wallet: BrowserWallet,
   address: string,
   rest: BlockfrostRest,
   networkId: 0 | 1,
 ): Promise<void> {
   const [mySids, claimableSids] = await Promise.all([
-    queryClient.fetchQuery(myStreamSidsQueryOptions(provider, networkId)),
+    queryClient.fetchQuery(myStreamSidsQueryOptions(rest, networkId)),
     queryClient.fetchQuery(claimableReceiptUnitsQueryOptions(() => wallet.getBalance(), address, networkId)),
   ]);
 
