@@ -1,10 +1,10 @@
 import { useCallback, useRef, useState } from "react";
 import Papa from "papaparse";
 import { useQueryClient } from "@tanstack/react-query";
-import { deserializeAddress, TxBuilder } from "@meshsdk/core";
+import { deserializeAddress, output, TxBuilder } from "@meshsdk/core";
 import { createStreamsParts, deriveSid, seedRef, type StreamRow } from "trickle-off-chain";
 
-import { createAppProvider, explorerTxUrl, NETWORK, NETWORK_ID } from "../config.js";
+import { createAppProvider, explorerTxUrl, feeLovelaceFor, feeTreasuryAddress, NETWORK, NETWORK_ID } from "../config.js";
 import { resolveClaimNetwork } from "../network.js";
 import { recordPending } from "../pendingActions.js";
 import { queryKeys, retryBuild } from "../queries.js";
@@ -219,11 +219,24 @@ export function CreateScreen({
         if (!seed) throw new Error("No UTxOs available in your wallet.");
 
         const streamRows = batchGroups[i]!.map(toStreamRow);
+        const parts = createStreamsParts({ seed, lockerPubKeyHash, rows: streamRows });
+
+        // Interface fee (BUSINESS.md §5) — a percentage of this batch's own
+        // locked ada, off-chain only (no validator change, see
+        // spec/trickle.md §8). Skipped entirely when no treasury address is
+        // configured, so this is a no-op until that's set.
+        const treasury = feeTreasuryAddress();
+        if (treasury) {
+          const lockedLovelace = streamRows.reduce(
+            (sum, row) => sum + (row.vesting.find((a) => a.policyId === "")?.total ?? 0n),
+            0n,
+          );
+          const fee = feeLovelaceFor(lockedLovelace);
+          if (fee > 0n) parts.push(output({ address: treasury, value: { lovelace: fee } }));
+        }
+
         const built = await retryBuild(() =>
-          builder.build(
-            createStreamsParts({ seed, lockerPubKeyHash, rows: streamRows }),
-            { payer: wallet.wallet! },
-          ),
+          builder.build(parts, { payer: wallet.wallet! }),
         );
         const signed = await wallet.wallet.signTx(built.tx);
         const txHash = await wallet.wallet.submitTx(signed);

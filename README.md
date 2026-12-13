@@ -2,6 +2,8 @@
 
 Trickle turns a token-vesting schedule into a tradable NFT: lock tokens once, and a receipt token is minted that vests the lock linearly to whoever holds it. Send the receipt and you send the unclaimed future of the stream — no custom contract, no re-signing, just a normal wallet-to-wallet (or marketplace) transfer. Built for projects paying contributors or investors over time who also want those positions liquid: payroll streams, vesting grants, launchpad allocations.
 
+Business case (market, revenue model, risks): [`BUSINESS.md`](BUSINESS.md).
+
 ## Try it in 3 minutes
 
 1. `cd frontend && cp .env.example .env`, then fill in `VITE_BLOCKFROST_DEMETER_URL=https://cardano-preprod.blockfrost-m1.dmtr.host` and `VITE_BLOCKFROST_DEMETER_KEY=blockfrost16fl2tqymxgyk503nfe5` — a free, hackathon-provisioned Demeter port we're sharing for judges, preprod-only, no money or registration involved. If it's rate-limited from shared use, claim your own in 30 seconds at [demeter.run](https://demeter.run) (Cardano Preprod → Blockfrost).
@@ -9,6 +11,15 @@ Trickle turns a token-vesting schedule into a tradable NFT: lock tokens once, an
 3. Install a CIP-30 wallet extension (e.g. [Eternl](https://eternl.io) or [Nami](https://namiwallet.io)), switch it to **Preprod**, and fund it from the [Cardano testnet faucet](https://docs.cardano.org/cardano-testnets/tools/faucet). Connect it in the top-right corner.
 4. On the **Create** tab, click **Upload CSV** and pick [`demo/demo.csv`](demo/demo.csv) — see [`demo/README.md`](demo/README.md) for how to point it at a wallet you actually hold — then **Create streams**.
 5. Open the second wallet that now holds a receipt, connect it instead, and claim what's vested so far from the **Claim** tab. Check **My streams** from the first wallet to watch the position you created.
+
+## Deploy (Vercel)
+
+`vercel.json` at the repo root is ready for a one-click Vercel import — root directory stays the repo root (the frontend depends on `../off-chain` via a `file:` link, so Vercel needs the whole repo checked out, not just `frontend/`):
+
+- **Install**: `cd off-chain && npm install && cd ../frontend && npm install`
+- **Build**: `cd off-chain && npm run build && cd ../frontend && npm run build` — off-chain's build only reads the already-committed `blueprint/plutus.json` (no Aiken toolchain needed at deploy time)
+- **Output directory**: `frontend/dist`
+- **Environment variables** (Vercel project settings, same keys as `frontend/.env.example`): `VITE_PROVIDER`, `VITE_BLOCKFROST_DEMETER_URL`, `VITE_BLOCKFROST_DEMETER_KEY`, `VITE_NETWORK`
 
 ## Deployed on preprod
 

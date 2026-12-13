@@ -95,3 +95,32 @@ const EXPLORER_HOST: Record<Network, string> = {
 export function explorerTxUrl(txHash: string): string {
   return `https://${EXPLORER_HOST[NETWORK]}/transaction/${txHash}`;
 }
+
+/**
+ * The interface fee rate — a percentage of a stream's locked ada, not a
+ * flat per-stream amount (BUSINESS.md §5: "a small percentage of value
+ * locked", matching Streamflow's own model). Defaults to 0.5%;
+ * `VITE_FEE_BPS` overrides it in basis points (50 = 0.5%).
+ */
+export function feeBps(): number {
+  const raw = (import.meta.env.VITE_FEE_BPS as string | undefined)?.trim();
+  const parsed = raw ? Number(raw) : NaN;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 50;
+}
+
+/** Fee lovelace for a given locked-ada amount, at the current `feeBps()` rate. */
+export function feeLovelaceFor(lockedLovelace: bigint): bigint {
+  return (lockedLovelace * BigInt(feeBps())) / 10_000n;
+}
+
+/**
+ * The interface fee's destination, or `undefined` if unset — the fee is
+ * entirely optional and off by default, since it's an off-chain-only
+ * convention charged by this frontend, not something `trickle-off-chain`
+ * or the validator enforces (see spec/trickle.md §8). Degrades gracefully:
+ * no address configured means no fee output, not a thrown error.
+ */
+export function feeTreasuryAddress(): string | undefined {
+  const addr = (import.meta.env.VITE_FEE_TREASURY_ADDRESS as string | undefined)?.trim();
+  return addr ? addr : undefined;
+}

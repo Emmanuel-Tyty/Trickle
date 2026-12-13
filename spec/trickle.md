@@ -473,3 +473,22 @@ cliff; no early cancel by the sender; ada in a stream is not staked; surplus
 ada above listed totals is sweepable by design of the underlying library;
 burning a receipt (if ever implemented) before the stream finishes strands
 it until recovery.
+
+## 8. Monetization
+
+Business case, revenue model and risks: [`BUSINESS.md`](../BUSINESS.md).
+
+**Implemented**: an interface fee — `createStreams`'s frontend tx builder
+adds one extra output per batch, a percentage (`VITE_FEE_BPS`, default
+0.5%) of that batch's own locked ada, sent to `VITE_FEE_TREASURY_ADDRESS`.
+Off by default (no address configured, no fee output at all) and purely
+off-chain: `trickle-off-chain`'s `createStreamsParts` itself is untouched,
+the fee output is appended by the frontend only (`frontend/src/config.ts`,
+`CreateScreen.tsx`).
+
+**Not enforced by the contract.** Anyone building against
+`trickle-off-chain` directly, or calling the validator from another
+client, skips the fee entirely — this is a real gap, not an oversight.
+**Future work**: a protocol fee enforced in `trickle.mint` itself (e.g.
+via the library's own settings validator) is the real next step, closing
+that gap in a way the interface-level fee structurally cannot.
