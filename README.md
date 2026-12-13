@@ -68,6 +68,7 @@ Known, deliberate limitations:
 - **Ada locked in a stream is not staked.** The stream address's stake credential holds `sid`, not a real staking key — a stated tradeoff of the addressing scheme, not an oversight.
 - **Surplus is sweepable by design of the library.** Extra ada, extra quantity of a listed asset, or any unlisted token sitting at a stream's address beyond its scheduled totals can be swept by whoever claims first — this is the library's own behavior, not something Trickle adds or can close.
 - **Burning a receipt strands its stream until recovery.** `Burn` is out of scope for this hackathon (see the plan); a burned receipt leaves its stream's assets unclaimable until the original locker's `recovery_time`.
+- **The frontend only works via `vite dev` (`just frontend`), not a production build.** Two reasons: Koios's actual API responses never carry `Access-Control-Allow-Origin` (only its OPTIONS preflight does, confirmed directly), so the browser can only reach it through Vite's dev-server proxy (`vite.config.ts`) — a `vite build`/`vite preview` has no such proxy. Separately, `@harmoniclabs/cbor` (a transitive Mesh dependency) hits a circular-import ordering issue specific to Rollup's production bundling. Neither affects `just frontend`, which is the documented way to run this.
 
 ## Tests
 
