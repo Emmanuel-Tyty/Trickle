@@ -62,7 +62,7 @@ async function confirmed(provider: YaciProvider, txHash: string, tries = 60, ms 
   throw new Error(`tx ${txHash} was not confirmed on the devnet in time`);
 }
 
-async function topupWithRetry(provider: YaciProvider, address: string, ada: string, tries = 5): Promise<void> {
+async function topupWithRetry(provider: YaciProvider, address: string, ada: string, tries = 8): Promise<void> {
   for (let i = 0; i < tries; i++) {
     try {
       await provider.addressTopup(address, ada);

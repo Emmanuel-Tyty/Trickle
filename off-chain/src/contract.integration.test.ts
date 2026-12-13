@@ -63,6 +63,23 @@ async function poll<T>(
   throw new Error("timed out waiting for the devnet to reach the expected state");
 }
 
+async function topupWithRetry(
+  provider: YaciProvider,
+  address: string,
+  ada: string,
+  tries = 8,
+): Promise<void> {
+  for (let i = 0; i < tries; i++) {
+    try {
+      await provider.addressTopup(address, ada);
+      return;
+    } catch (e) {
+      if (i === tries - 1) throw e;
+      await wait(1500 * (i + 1));
+    }
+  }
+}
+
 /**
  * Wait until a submitted tx is on-chain (its outputs are queryable). The
  * indexer returns 404 for a not-yet-included tx, so tolerate errors and retry.
@@ -104,9 +121,12 @@ async function confirmed(
 
     // Fund from the faucet: a small UTxO usable as collateral + a large one to
     // spend. NOTE: Yaci's topup amount is in ADA, not lovelace. Wait until both
-    // UTxOs are indexed before building a transaction.
-    await provider.addressTopup(address, "10"); // 10 ADA (collateral)
-    await provider.addressTopup(address, "10000"); // 10,000 ADA (funds)
+    // UTxOs are indexed before building a transaction. The devnet's own faucet
+    // intermittently 500s right after startup — confirmed directly, recurring
+    // across every integration test file in this repo — so retry with backoff
+    // rather than letting one blip fail the whole test.
+    await topupWithRetry(provider, address, "10"); // 10 ADA (collateral)
+    await topupWithRetry(provider, address, "10000"); // 10,000 ADA (funds)
     await poll(
       () => provider.fetchAddressUTxOs(address),
       (utxos) => utxos.length >= 2,

@@ -71,7 +71,7 @@ async function topupWithRetry(
   provider: YaciProvider,
   address: string,
   ada: string,
-  tries = 5,
+  tries = 8,
 ): Promise<void> {
   for (let i = 0; i < tries; i++) {
     try {

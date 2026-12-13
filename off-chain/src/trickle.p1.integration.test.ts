@@ -62,7 +62,7 @@ async function confirmed(provider: YaciProvider, txHash: string, tries = 60, ms 
 
 // See trickle.integration.test.ts for why this retries: Yaci's faucet is a
 // single wallet, and concurrent devnet test files race on its own UTxO.
-async function topupWithRetry(provider: YaciProvider, address: string, ada: string, tries = 5): Promise<void> {
+async function topupWithRetry(provider: YaciProvider, address: string, ada: string, tries = 8): Promise<void> {
   for (let i = 0; i < tries; i++) {
     try {
       await provider.addressTopup(address, ada);
