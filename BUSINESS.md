@@ -20,7 +20,7 @@ Trickle turns a vesting schedule into a tradable NFT. Locking tokens once mints 
 
 - **Streamflow** (Solana): 1.3M+ users, 40,000+ projects using its vesting/streaming infrastructure. Revenue model is a flat fee plus a percentage of tokens locked — proof that projects will pay a protocol fee for vesting infrastructure rather than build their own.
 - **Sablier**: reports that 37% of its streams were created as transferable — direct evidence that a meaningful share of senders and recipients choose transferability when it's offered as an option, not a niche feature nobody picks. That's the core bet Trickle is making, not a hypothetical.
-- **Cardano-specific gap**: in our review we didn't find a Cardano tool that makes the claim itself a transferable asset — vesting tools that do exist (DripDropz and similar) lock the position to an address, same as Midnight's portal.
+- **Cardano-specific gap**: in our review we didn't find a Cardano tool that makes the claim itself a transferable asset.
 
 ## 5. Revenue model
 

@@ -1,5 +1,7 @@
 # Trickle — security
 
+These guarantees are backed by tests, not just claims: 58 Aiken checks, 56 off-chain unit tests, and the devnet end-to-end lifecycle. See [Tests](README.md#tests) in the README.
+
 Full protocol spec, invariants, and test coverage: [`spec/trickle.md`](spec/trickle.md) §6–7. This file is the short version, plus a few issues found in review that aren't fixed yet.
 
 ## What the protocol guarantees
@@ -44,4 +46,4 @@ Full protocol spec, invariants, and test coverage: [`spec/trickle.md`](spec/tric
 
 ## Reporting
 
-This is a hackathon build, unaudited, deployed on preprod only. If you find something not listed here, open an issue.
+This is a hackathon build, unaudited, deployed on preprod only. If you find something not listed here, report it privately via this repo's Security tab → Report a vulnerability. Don't open a public issue.

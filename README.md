@@ -2,7 +2,7 @@
 
 Trickle turns a token-vesting schedule into a tradable NFT. Lock tokens once, and a receipt token mints that vests the lock linearly to whoever holds it. Send the receipt and you send the unclaimed future of the stream — no custom contract, no re-signing, just a normal wallet transfer. Built for projects that pay contributors or investors over time and want those positions liquid: payroll streams, vesting grants, launchpad allocations.
 
-Business case: [`BUSINESS.md`](BUSINESS.md).
+**Live:** [trickle-rosy.vercel.app](https://trickle-rosy.vercel.app) (preprod). Business case: [`BUSINESS.md`](BUSINESS.md).
 
 ## Try it in 3 minutes
 
@@ -45,17 +45,20 @@ No reference scripts are published yet. Every transaction attaches the Plutus sc
 
 ## How it works
 
+```mermaid
+flowchart LR
+    Alice["Alice (sender)"] -->|createStreams: locks tokens| UTxO["Stream UTxO<br/>Script(V), stake = sid"]
+    Alice -->|mints, in the same tx| Receipt["Receipt NFT (sid)"]
+    Receipt -->|sends| Bob["Bob"]
+    Bob -->|sends| Carol["Carol"]
+    Carol -->|holds receipt, submits claim| Check{"withdraw-zero check:<br/>does this tx's inputs<br/>contain the matching receipt?"}
+    Check -->|yes| Claim["Claim succeeds —<br/>vested amount released to Carol"]
+    UTxO -.->|claim reads vested amount from here| Check
 ```
-          lock tokens                         hold the receipt                claim what's vested
-Sender ───────────────────▶  Stream UTxO  ◀──────────────────────  Receipt (NFT)
-          (createStreams)    (Script(V),                           moves freely —
-                              stake = sid)                          wallet-to-wallet,
-                                   │                                 marketplace, anything
-                                   │ claim / recover
-                                   ▼
-                          whoever holds the receipt
-                          right now gets what's vested
-```
+
+- **Alice** locks tokens into the stream UTxO and mints the receipt, in one transaction.
+- **Bob** receives the receipt from Alice, then sends it on to **Carol** — a normal wallet-to-wallet transfer, nothing Trickle-specific.
+- **Carol** holds the receipt now, so she submits the claim. Trickle's withdraw-zero check looks at the transaction's own inputs: does it actually contain the receipt matching this stream's `sid`? If yes, the claim is authorized and the vested amount releases to Carol. Alice and Bob are never checked or involved again — the receipt is the only thing that matters.
 
 - **One receipt per stream.** `sid`, a 28-byte id, derives from a spent seed UTxO on both the Aiken and TypeScript sides, so it can never repeat. It becomes both the receipt's token name and the stream's own address, via its stake credential — the token name alone tells you where to look, no indexer needed.
 - **Minting is gated.** Trickle's `mint` handler (`trickle.ak`) only lets a receipt mint alongside a correctly funded, well-formed stream output in the same transaction. Never a bare, unbacked token.
@@ -99,69 +102,32 @@ Emmanuel Titi.
 
 Built with [cardano-init](https://github.com/input-output-hk/cardano-init), [`contracts-library-aiken`](https://github.com/input-output-hk/contracts-library-aiken) (the `vesting/linear` validator Trickle builds on, unmodified), [MeshJS](https://meshjs.dev), [Aiken](https://aiken-lang.org), and [Yaci DevKit](https://devkit.yaci.xyz).
 
-## Architecture
+## Development
 
 ```
 trickle/
-├── Justfile                    # Task orchestration
-├── AGENTS.md                   # Guidance for AI coding agents (CLAUDE.md imports it)
-├── on-chain/                   # Aiken
-├── off-chain/                  # MeshJS (TypeScript)
-├── devnet/                     # Yaci DevKit (TypeScript)
-├── blueprint/                  # CIP-57 Plutus blueprint (drop or build plutus.json here)
-├── spec/                       # Protocol specification (plain Markdown)
-└── README.md
+├── on-chain/      # Aiken — validators
+├── off-chain/     # MeshJS (TypeScript) — tx building, CLI
+├── devnet/        # Yaci DevKit (TypeScript) — local throwaway chain
+├── frontend/      # the app
+├── blueprint/     # CIP-57 Plutus blueprint (built by on-chain, read by off-chain)
+└── spec/          # protocol specification
 ```
-
-## Quick Start
 
 ```bash
-just build    # Build all components (on-chain first, so the blueprint exists)
-just test     # Build the blueprint, then run every component's tests in order
-just clean    # Remove build artifacts
+just build             # build all components (on-chain first, so the blueprint exists)
+just test              # build the blueprint, then run every component's tests in order
+just test-integration  # spin up a local devnet, run the e2e lifecycle, tear it down
+just clean              # remove build artifacts
 ```
 
-## Development
+Each component also has its own `build`/`test` (`just build-on-chain`, `just test-off-chain`, etc.) and some have a long-running `dev` — check `just -f <dir>/Justfile --list`.
 
-`build`, `test`, and `clean` run from the top level. Some components also expose a long-running `dev` — a watch mode, a local devnet, or a REPL. Not every component has one, so check with `just -f <dir>/Justfile --list` and run it directly, e.g. `just -f <dir>/Justfile dev`.
+The active network is one variable, `CARDANO_NETWORK` in [`.env`](.env), read by every off-chain/CLI component. Trickle is deployed on **preprod**. To target a different network, edit that line and re-run your component's `just` task — run `deploy` first on a network Trickle hasn't registered on. Set `DEMETER_API_KEY` for a free Demeter Blockfrost-compatible port (standard Blockfrost registration is closed as of 1 Dec 2026). The frontend reads its own copy of this choice in `frontend/.env` — see "Try it in 3 minutes" above.
 
-When a component provisions a local devnet, its `dev` writes the connection details into `.env` and the off-chain component connects to it automatically. With no local devnet it falls back to Demeter's Blockfrost-compatible API (needs `DEMETER_API_KEY`). You never wire this by hand — it follows the presence of `INDEXER_URL` in `.env`.
+## License
 
-## On-chain: Aiken
-
-The `on-chain/` directory contains the smart contract logic, written in Aiken.
-
-```bash
-just build-on-chain
-just test-on-chain
-```
-
-## Off-chain: MeshJS
-
-The `off-chain/` directory contains the transaction building and submission logic, written in TypeScript.
-
-```bash
-just build-off-chain
-just test-off-chain
-```
-
-## Devnet: Yaci DevKit
-
-The `devnet/` directory runs a local throwaway chain via Yaci DevKit. `just test-integration` spins it up, runs an integration smoke test, and tears it down. `just -f devnet/Justfile dev` starts a persistent devnet that off-chain components connect to automatically, via `.env`.
-
-```bash
-just test-integration
-```
-
-## Network
-
-The active network is controlled by one variable, `CARDANO_NETWORK` in [`.env`](.env), which every off-chain/CLI component reads at runtime. Trickle is deployed and demoed on **preprod** (see the deployment table above):
-
-```bash
-CARDANO_NETWORK=preprod
-```
-
-To target a different network, edit that line to `preview`, `preprod`, or `mainnet`, and re-run your component's `just` task — run `deploy` first on a network Trickle hasn't registered on yet. Set `DEMETER_API_KEY` to use a Demeter Blockfrost-compatible port, free and requiring no registration (standard Blockfrost registration itself closed on 1 Dec 2026). The frontend (`frontend/.env`) reads its own copy of this choice — see "Try it in 3 minutes" above.
+[Apache 2.0](LICENSE).
 
 ---
 
