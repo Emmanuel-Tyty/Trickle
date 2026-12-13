@@ -11,12 +11,15 @@ import { queryKeys, retryBuild } from "../queries.js";
 import type { WalletState } from "../wallet.js";
 
 /**
- * The real limit per batch isn't measured yet (spec §3.1 test 9 — "find the
- * max streams per tx and record the number"). This conservative default
- * keeps a single tx comfortably under size/execution-unit limits until
- * that measurement exists; stated here rather than silently guessed.
+ * spec §3.1 test 9 ("find the max streams per tx and record the number"),
+ * measured directly on a Yaci devnet: single-asset (ada-only) streams hit
+ * the transaction's execution-memory budget at 27 (26 succeeds, 28 needs
+ * 17.3M of the 16.5M a tx may use — CPU steps aren't the binding
+ * constraint). Kept well under that here, since a real batch's addresses
+ * and any multi-asset rows cost more memory per stream than the plain
+ * single-asset case this was measured with.
  */
-const DEFAULT_BATCH_SIZE = 10;
+const DEFAULT_BATCH_SIZE = 20;
 const DEFAULT_RECOVERY_DAYS = 90;
 /**
  * A start time right at (or barely after) "now" can slip into the past by
@@ -133,6 +136,7 @@ export function CreateScreen({
   const [submitting, setSubmitting] = useState(false);
   const [batches, setBatches] = useState<BatchStatus[]>([]);
   const [completedCount, setCompletedCount] = useState(0);
+  const [csvError, setCsvError] = useState<string>();
   const fileInput = useRef<HTMLInputElement>(null);
 
   // Starting a fresh batch (editing again after a completed submission)
@@ -153,10 +157,22 @@ export function CreateScreen({
   }, []);
 
   const onCsvSelected = useCallback((file: File) => {
+    setCsvError(undefined);
     Papa.parse<Record<string, string>>(file, {
       header: true,
       skipEmptyLines: true,
       complete: (results) => {
+        if (results.data.length === 0) {
+          setCsvError("That CSV has no rows — check it's not empty.");
+          return;
+        }
+        const headers = results.meta.fields ?? [];
+        if (!headers.includes("recipient") || !headers.includes("ada")) {
+          setCsvError(
+            `Expected columns "recipient" and "ada" — found: ${headers.join(", ") || "(none)"}.`,
+          );
+          return;
+        }
         const parsed = results.data
           .filter((r) => r.recipient && r.ada)
           .map((r): DraftRow => ({
@@ -165,11 +181,14 @@ export function CreateScreen({
             startTime: r.start ? toLocalDatetimeValue(new Date(r.start)) : emptyRow().startTime,
             endTime: r.end ? toLocalDatetimeValue(new Date(r.end)) : emptyRow().endTime,
           }));
-        if (parsed.length > 0) {
-          setBatches([]);
-          setRows(parsed);
+        if (parsed.length === 0) {
+          setCsvError('Every row is missing "recipient" or "ada" — nothing to import.');
+          return;
         }
+        setBatches([]);
+        setRows(parsed);
       },
+      error: (err) => setCsvError(`Could not read that file: ${err.message}`),
     });
   }, []);
 
@@ -304,8 +323,13 @@ export function CreateScreen({
             e.target.value = "";
           }}
         />
-        <p className="text-sm text-text-muted">Columns: recipient, ada, start, end</p>
+        <p className="text-sm text-text-muted">
+          Columns: recipient, ada, start, end — up to {DEFAULT_BATCH_SIZE} streams per transaction, split automatically into more if needed
+        </p>
       </div>
+      {csvError && (
+        <p className="mt-3 rounded-sm bg-danger px-4 py-3 text-sm text-white">{csvError}</p>
+      )}
 
       <div className="mt-6 overflow-x-auto">
         <table className="w-full min-w-205 table-fixed border-collapse text-sm">

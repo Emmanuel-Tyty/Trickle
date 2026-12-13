@@ -237,7 +237,7 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
                 the chain confirms a sid as "spent" it's shown even if the local
                 log already timed out or this is a different browser/session. */}
             {recentlyClaimed.map((c) => (
-              <li key={c.sid} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+              <li key={`${c.sid}-${c.txHash}`} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
                 <span className="font-mono text-text-muted">{c.sid.slice(0, 10)}…</span>
                 <span className={spentSids.has(c.sid) ? "text-accent-strong" : "text-text-muted"}>
                   {spentSids.has(c.sid) ? "confirmed on-chain" : "confirming…"} —{" "}

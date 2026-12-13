@@ -44,9 +44,17 @@ function writeAll(pkh: string, actions: PendingAction[]): void {
   localStorage.setItem(storageKey(pkh), JSON.stringify(serializable));
 }
 
-/** Call right after a tx is submitted. */
+/**
+ * Call right after a tx is submitted. A stream can be partially claimed more
+ * than once (funds keep vesting after a claim, and the receipt stays in the
+ * wallet) — so "claim" entries accumulate per txHash instead of overwriting
+ * by sid, unlike "create"/"recover" which only ever happen once per sid.
+ */
 export function recordPending(pkh: string, action: PendingAction): void {
-  const current = readAll(pkh).filter((a) => a.sid !== action.sid);
+  const current =
+    action.kind === "claim"
+      ? readAll(pkh).filter((a) => !(a.kind === "claim" && a.sid === action.sid && a.txHash === action.txHash))
+      : readAll(pkh).filter((a) => a.sid !== action.sid);
   writeAll(pkh, [...current, action]);
 }
 

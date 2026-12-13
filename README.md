@@ -4,7 +4,7 @@ Trickle turns a token-vesting schedule into a tradable NFT: lock tokens once, an
 
 ## Try it in 3 minutes
 
-1. `cd frontend && cp .env.example .env` — the default (Koios, no API key) works out of the box; add `VITE_KOIOS_API_KEY` only if you have one and want a higher rate limit.
+1. `cd frontend && cp .env.example .env` — works out of the box (Koios, no key needed). For a faster, more reliable provider, claim a free Demeter Blockfrost port at [demeter.run](https://demeter.run) (Cardano Preprod → Blockfrost), then set `VITE_PROVIDER=blockfrost-demeter` and fill in the two `VITE_BLOCKFROST_DEMETER_*` values.
 2. `just frontend` from the repo root, then open the printed `localhost` URL.
 3. Install a CIP-30 wallet extension (e.g. [Eternl](https://eternl.io) or [Nami](https://namiwallet.io)), switch it to **Preprod**, and fund it from the [Cardano testnet faucet](https://docs.cardano.org/cardano-testnets/tools/faucet). Connect it in the top-right corner.
 4. On the **Create** tab, click **Upload CSV** and pick [`demo/demo.csv`](demo/demo.csv) — see [`demo/README.md`](demo/README.md) for how to point it at a wallet you actually hold — then **Create streams**.
@@ -81,6 +81,8 @@ just test   # on-chain (aiken check) + off-chain unit tests + devnet e2e, in tha
 - **Devnet e2e** (`just test-integration`, Yaci DevKit, short schedules): the full lifecycle on a live local chain — bulk create, multi-asset streams, partial and full claims, receipt transfer then claim by the new holder, recovery, and both lookalike cases from spec §2.5.
 - Additionally verified against **real preprod transactions** (not just devnet): deployment, demo stream creation, and an end-to-end claim by a wallet independent of the creator (see the deployment table above).
 
+**Max streams per `createStreams` transaction**: measured directly on a Yaci devnet (not guessed) — single-asset (ada-only) streams hit the transaction's execution-memory budget at 27 (26 succeeds, 28 needs 17.3M of the 16.5M a tx may use; CPU steps aren't the binding constraint). The frontend batches in groups of 20 by default, leaving headroom for a real batch's longer addresses and any multi-asset rows, which cost more memory per stream than the plain case this was measured with.
+
 ## Team
 
 Emmanuel Titi.
@@ -151,4 +153,8 @@ The active network is controlled by a single variable — `CARDANO_NETWORK` in [
 CARDANO_NETWORK=preprod
 ```
 
-To target a different network, edit that one line to `preview`, `preprod`, or `mainnet` and re-run your component's `just` task (re-running `deploy` first on a network Trickle hasn't registered on yet). No API key is required by default — Koios's public tier is used (preferred over Blockfrost/Demeter, which stopped accepting new registrations 1 Dec 2026); set `KOIOS_API_KEY` in `.env` only if you have one and want a higher rate limit, or `DEMETER_API_KEY` to use Demeter's Blockfrost-compatible API instead. The frontend (`frontend/.env`) reads its own copy of this choice — see "Try it in 3 minutes" above.
+To target a different network, edit that one line to `preview`, `preprod`, or `mainnet` and re-run your component's `just` task (re-running `deploy` first on a network Trickle hasn't registered on yet). No API key is required by default — Koios's public tier is used; set `KOIOS_API_KEY` in `.env` only if you have one and want a higher rate limit, or `DEMETER_API_KEY` to use a Demeter Blockfrost-compatible port instead (standard Blockfrost registration is closed as of 1 Dec 2026, but Demeter's free ports need no registration). The frontend (`frontend/.env`) reads its own copy of this choice — see "Try it in 3 minutes" above.
+
+---
+
+Trickle vests tokens linearly to whoever holds a stream's receipt. Built on Cardano with Aiken and MeshJS.

@@ -1,9 +1,18 @@
 /**
  * Frontend provider/network config, read from Vite's `import.meta.env`
  * (only `VITE_`-prefixed vars reach the browser bundle) — spec/trickle.md
- * §3, Phase 5. Koios is the default and needs no key, since Blockfrost
- * stopped accepting new registrations in Dec 2026 (most judges won't have
- * a key); Blockfrost stays supported for anyone who already has one.
+ * §3, Phase 5. Originally Koios-by-default since Blockfrost stopped
+ * accepting new registrations in Dec 2026 — but a Demeter-hosted
+ * Blockfrost-compatible *port* (hackathon-provisioned, no registration
+ * needed) turned out to be both more reliable and properly CORS-enabled
+ * for a browser (confirmed directly: Koios's actual responses never carry
+ * Access-Control-Allow-Origin, only its OPTIONS preflight does; this port's
+ * real GET/POST responses do). That's now the default for building and
+ * submitting transactions. Koios stays wired in separately (`koiosBaseUrl`,
+ * below) purely for the canonical-datum authenticity reader (spec §4.4.1),
+ * which is Koios-specific REST calls unrelated to which main provider is
+ * chosen — decoupled on purpose, so switching the main provider never
+ * breaks that reader.
  */
 import { BlockfrostProvider, KoiosProvider } from "@meshsdk/core";
 
@@ -25,7 +34,27 @@ export type AppProvider = BlockfrostProvider | KoiosProvider;
 
 /** The chain-reading/submitting provider the whole app uses. */
 export function createAppProvider(): AppProvider {
-  const kind = (import.meta.env.VITE_PROVIDER as string | undefined) ?? "koios";
+  const kind = (import.meta.env.VITE_PROVIDER as string | undefined) ?? "blockfrost";
+
+  if (kind === "blockfrost-demeter") {
+    const url = import.meta.env.VITE_BLOCKFROST_DEMETER_URL as string | undefined;
+    const key = import.meta.env.VITE_BLOCKFROST_DEMETER_KEY as string | undefined;
+    if (!url || !key) {
+      throw new Error("VITE_PROVIDER=blockfrost-demeter needs VITE_BLOCKFROST_DEMETER_URL and VITE_BLOCKFROST_DEMETER_KEY set.");
+    }
+    // The single-arg `BlockfrostProvider(baseUrl)` overload (for a privately
+    // hosted instance) attaches no auth header at all — Demeter's gateway
+    // needs one (confirmed directly: `dmtr-api-key`, and it also happens to
+    // accept Mesh's own `project_id` header name, but `dmtr-api-key` is the
+    // documented convention). TS's field privacy is compile-time only, so
+    // reaching into the instance to set it is the lightest way to do this
+    // without forking the class.
+    const provider = new BlockfrostProvider(url);
+    (provider as unknown as { _axiosInstance: { defaults: { headers: { common: Record<string, string> } } } })
+      ._axiosInstance.defaults.headers.common["dmtr-api-key"] = key;
+    return provider;
+  }
+
   if (kind === "blockfrost") {
     const projectId = import.meta.env.VITE_BLOCKFROST_PROJECT_ID as string | undefined;
     if (!projectId) {
@@ -33,6 +62,7 @@ export function createAppProvider(): AppProvider {
     }
     return new BlockfrostProvider(projectId);
   }
+
   // The single-arg `KoiosProvider(baseUrl)` overload (used so the proxy path
   // below can be a same-origin URL) carries no slot for an API key — the
   // dev proxy is same-origin and unauthenticated by design, so a configured
@@ -41,10 +71,13 @@ export function createAppProvider(): AppProvider {
   return new KoiosProvider(base);
 }
 
-/** The base URL the reader's raw Koios calls go to (spec §4.4.1) — only meaningful when on Koios. */
-export function koiosBaseUrl(): string | undefined {
-  const kind = (import.meta.env.VITE_PROVIDER as string | undefined) ?? "koios";
-  if (kind !== "koios") return undefined;
+/**
+ * The base URL the canonical-datum reader's raw Koios calls go to (spec
+ * §4.4.1) — always available regardless of which provider `createAppProvider`
+ * returns, since that reader's logic is Koios-specific REST calls, decoupled
+ * on purpose from the main provider choice (see the top-of-file note).
+ */
+export function koiosBaseUrl(): string {
   return KOIOS_PROXY_PATH;
 }
 

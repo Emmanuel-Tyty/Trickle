@@ -43,12 +43,19 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
   const myStreams = canonicalResults
     .filter((d): d is Extract<typeof d, { status: "ok" }> => d.status === "ok")
     .filter((d) => d.datum.locker.kind === "key" && d.datum.locker.hash === myPkh)
-    .map((d) => ({
-      sid: d.sid,
-      datum: d.datum,
-      vestingUtxo: d.vestingUtxo,
-      lovelaceTotal: d.datum.vesting.find((a) => a.policyId === "")?.total ?? 0n,
-    }));
+    .map((d) => {
+      const lovelaceTotal = d.datum.vesting.find((a) => a.policyId === "")?.total ?? 0n;
+      const lovelaceLocked = BigInt(
+        d.vestingUtxo.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0",
+      );
+      return {
+        sid: d.sid,
+        datum: d.datum,
+        vestingUtxo: d.vestingUtxo,
+        lovelaceTotal,
+        claimedSoFar: lovelaceTotal - lovelaceLocked,
+      };
+    });
 
   const confirmedSids = new Set(myStreams.map((s) => s.sid));
   const pending = myPkh
@@ -186,6 +193,7 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
                 {formatAda(vested)}{" "}
                 <span className="text-base text-text-muted">/ {formatAda(stream.lovelaceTotal)} ADA vested</span>
               </p>
+              <p className="mt-1 text-sm text-text-muted">{formatAda(stream.claimedSoFar)} ADA claimed so far</p>
               {recoverable && (
                 <div className="mt-4 flex items-center gap-3">
                   <button
