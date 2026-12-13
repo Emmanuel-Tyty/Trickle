@@ -4,7 +4,7 @@ Trickle turns a token-vesting schedule into a tradable NFT: lock tokens once, an
 
 ## Try it in 3 minutes
 
-1. `cd frontend && cp .env.example .env` — works out of the box (Koios, no key needed). For a faster, more reliable provider, claim a free Demeter Blockfrost port at [demeter.run](https://demeter.run) (Cardano Preprod → Blockfrost), then set `VITE_PROVIDER=blockfrost-demeter` and fill in the two `VITE_BLOCKFROST_DEMETER_*` values.
+1. `cd frontend && cp .env.example .env`, then fill in `VITE_BLOCKFROST_DEMETER_URL=https://cardano-preprod.blockfrost-m1.dmtr.host` and `VITE_BLOCKFROST_DEMETER_KEY=blockfrost16fl2tqymxgyk503nfe5` — a free, hackathon-provisioned Demeter port we're sharing for judges, preprod-only, no money or registration involved. If it's rate-limited from shared use, claim your own in 30 seconds at [demeter.run](https://demeter.run) (Cardano Preprod → Blockfrost).
 2. `just frontend` from the repo root, then open the printed `localhost` URL.
 3. Install a CIP-30 wallet extension (e.g. [Eternl](https://eternl.io) or [Nami](https://namiwallet.io)), switch it to **Preprod**, and fund it from the [Cardano testnet faucet](https://docs.cardano.org/cardano-testnets/tools/faucet). Connect it in the top-right corner.
 4. On the **Create** tab, click **Upload CSV** and pick [`demo/demo.csv`](demo/demo.csv) — see [`demo/README.md`](demo/README.md) for how to point it at a wallet you actually hold — then **Create streams**.
@@ -68,7 +68,6 @@ Known, deliberate limitations:
 - **Ada locked in a stream is not staked.** The stream address's stake credential holds `sid`, not a real staking key — a stated tradeoff of the addressing scheme, not an oversight.
 - **Surplus is sweepable by design of the library.** Extra ada, extra quantity of a listed asset, or any unlisted token sitting at a stream's address beyond its scheduled totals can be swept by whoever claims first — this is the library's own behavior, not something Trickle adds or can close.
 - **Burning a receipt strands its stream until recovery.** `Burn` is out of scope for this hackathon (see the plan); a burned receipt leaves its stream's assets unclaimable until the original locker's `recovery_time`.
-- **The frontend only works via `vite dev` (`just frontend`), not a production build.** Two reasons: Koios's actual API responses never carry `Access-Control-Allow-Origin` (only its OPTIONS preflight does, confirmed directly), so the browser can only reach it through Vite's dev-server proxy (`vite.config.ts`) — a `vite build`/`vite preview` has no such proxy. Separately, `@harmoniclabs/cbor` (a transitive Mesh dependency) hits a circular-import ordering issue specific to Rollup's production bundling. Neither affects `just frontend`, which is the documented way to run this.
 
 ## Tests
 
@@ -153,7 +152,7 @@ The active network is controlled by a single variable — `CARDANO_NETWORK` in [
 CARDANO_NETWORK=preprod
 ```
 
-To target a different network, edit that one line to `preview`, `preprod`, or `mainnet` and re-run your component's `just` task (re-running `deploy` first on a network Trickle hasn't registered on yet). No API key is required by default — Koios's public tier is used; set `KOIOS_API_KEY` in `.env` only if you have one and want a higher rate limit, or `DEMETER_API_KEY` to use a Demeter Blockfrost-compatible port instead (standard Blockfrost registration is closed as of 1 Dec 2026, but Demeter's free ports need no registration). The frontend (`frontend/.env`) reads its own copy of this choice — see "Try it in 3 minutes" above.
+To target a different network, edit that one line to `preview`, `preprod`, or `mainnet` and re-run your component's `just` task (re-running `deploy` first on a network Trickle hasn't registered on yet). Set `DEMETER_API_KEY` to use a Demeter Blockfrost-compatible port (free, no registration — standard Blockfrost registration itself is closed as of 1 Dec 2026). The frontend (`frontend/.env`) reads its own copy of this choice — see "Try it in 3 minutes" above.
 
 ---
 

@@ -4,7 +4,7 @@ import { deserializeAddress, TxBuilder } from "@meshsdk/core";
 import { slotStart, vestedQuantity } from "@contracts-library/meshjs";
 import { recoverStreamParts } from "trickle-off-chain";
 
-import { createAppProvider, koiosBaseUrl, NETWORK, NETWORK_ID } from "../config.js";
+import { blockfrostRest, createAppProvider, explorerTxUrl, NETWORK, NETWORK_ID } from "../config.js";
 import { resolveClaimNetwork } from "../network.js";
 import { DataStatusBanner } from "../DataStatusBanner.js";
 import { activePending, clearPending, recordPending } from "../pendingActions.js";
@@ -18,7 +18,7 @@ function formatAda(lovelace: bigint): string {
 export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
   const queryClient = useQueryClient();
   const [now, setNow] = useState(Date.now());
-  const [recovering, setRecovering] = useState<Record<string, "pending" | "done" | string>>({});
+  const [recovering, setRecovering] = useState<Record<string, { status: "pending" | "done" | "error"; txHash?: string; message?: string }>>({});
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
@@ -27,16 +27,16 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
 
   const myPkh = wallet.address ? deserializeAddress(wallet.address).pubKeyHash : undefined;
   const provider = createAppProvider();
-  const base = koiosBaseUrl();
+  const rest = blockfrostRest();
 
   const sidsQuery = useQuery({
     ...myStreamSidsQueryOptions(provider, NETWORK_ID),
-    enabled: !!wallet.address && !!base,
+    enabled: !!wallet.address,
   });
 
   const canonicalQuery = useQuery({
-    ...canonicalStreamsBulkQueryOptions(provider, base ?? "", sidsQuery.data ?? [], NETWORK_ID),
-    enabled: !!base && !!sidsQuery.data,
+    ...canonicalStreamsBulkQueryOptions(rest, sidsQuery.data ?? [], NETWORK_ID),
+    enabled: !!sidsQuery.data,
   });
   const canonicalResults = canonicalQuery.data ?? [];
 
@@ -82,16 +82,16 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
       const txHash = await wallet.wallet.submitTx(signed);
       return { sid: stream.sid, txHash };
     },
-    onMutate: (stream) => setRecovering((s) => ({ ...s, [stream.sid]: "pending" })),
-    onSuccess: ({ sid }) => {
-      setRecovering((s) => ({ ...s, [sid]: "done" }));
-      if (myPkh) recordPending(myPkh, { kind: "recover", sid, txHash: "", submittedAt: Date.now() });
+    onMutate: (stream) => setRecovering((s) => ({ ...s, [stream.sid]: { status: "pending" } })),
+    onSuccess: ({ sid, txHash }) => {
+      setRecovering((s) => ({ ...s, [sid]: { status: "done", txHash } }));
+      if (myPkh) recordPending(myPkh, { kind: "recover", sid, txHash, submittedAt: Date.now() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.canonicalStreamsBulk(sidsQuery.data ?? [], NETWORK_ID) });
     },
     onError: (e, stream) =>
       setRecovering((s) => ({
         ...s,
-        [stream.sid]: e instanceof Error ? e.message : "Recovery failed.",
+        [stream.sid]: { status: "error", message: e instanceof Error ? e.message : "Recovery failed." },
       })),
   });
 
@@ -174,6 +174,16 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
               {p.kind === "create" ? formatAda(p.lovelaceTotal) : "—"}{" "}
               <span className="text-base text-text-muted">just submitted, confirming on-chain</span>
             </p>
+            {p.txHash && (
+              <a
+                href={explorerTxUrl(p.txHash)}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-1 inline-block text-sm text-text-muted underline"
+              >
+                {p.txHash.slice(0, 12)}…
+              </a>
+            )}
           </li>
         ))}
         {myStreams.map((stream) => {
@@ -198,15 +208,27 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
                 <div className="mt-4 flex items-center gap-3">
                   <button
                     type="button"
-                    disabled={recState === "pending" || recState === "done"}
+                    disabled={recState?.status === "pending" || recState?.status === "done"}
                     onClick={() => recover.mutate(stream)}
                     className="cursor-pointer rounded-sm bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong disabled:cursor-default disabled:bg-line disabled:text-text-muted"
                   >
-                    {recState === "pending" ? "Recovering…" : recState === "done" ? "Recovered" : "Recover remainder"}
+                    {recState?.status === "pending"
+                      ? "Recovering…"
+                      : recState?.status === "done"
+                        ? "Recovered"
+                        : "Recover remainder"}
                   </button>
-                  {recState && recState !== "pending" && recState !== "done" && (
-                    <p className="text-sm text-danger">{recState}</p>
+                  {recState?.status === "done" && recState.txHash && (
+                    <a
+                      href={explorerTxUrl(recState.txHash)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-sm text-accent-strong underline"
+                    >
+                      {recState.txHash.slice(0, 12)}…
+                    </a>
                   )}
+                  {recState?.status === "error" && <p className="text-sm text-danger">{recState.message}</p>}
                 </div>
               )}
             </li>

@@ -9,12 +9,10 @@ export const queryClient = new QueryClient({
       // slowly; a conservative default keeps occasional queries from
       // refetching on every focus/mount.
       staleTime: 30_000,
-      // Koios's public tier intermittently 500s under load (confirmed
-      // directly — hit repeatedly while testing this app) — a single
-      // failure shouldn't drop a stream from view, so retry a few times
-      // with backoff before giving up. The shared breaker (koiosBreaker.ts)
-      // handles the "Koios is actually down" case across queries; this is
-      // just per-query resilience to one-off blips.
+      // A single failure shouldn't drop a stream from view, so retry a few
+      // times with backoff before giving up. The shared breaker
+      // (dataBreaker.ts) handles the "the provider is actually down" case
+      // across queries; this is just per-query resilience to one-off blips.
       retry: 3,
       retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 10_000),
     },

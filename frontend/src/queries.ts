@@ -6,17 +6,17 @@
  * three times with three different bugs.
  */
 import type { QueryClient } from "@tanstack/react-query";
-import type { BrowserWallet, IFetcher, UTxO } from "@meshsdk/core";
-import { authenticStreamUtxos, decodeVestingDatum, streamAddress, trickleScriptHash } from "trickle-off-chain";
+import type { BrowserWallet, UTxO } from "@meshsdk/core";
+import { decodeVestingDatum, streamAddress, trickleScriptHash } from "trickle-off-chain";
 import type { VestingDatum } from "@contracts-library/meshjs";
 
 import type { AppProvider } from "./config.js";
 import { CANONICAL_STALE_TIME, LIVE_REFETCH_INTERVAL, pendingBackoffMs } from "./queryClient.js";
-import { throughBreaker } from "./koiosBreaker.js";
+import { throughBreaker } from "./dataBreaker.js";
 
 /**
  * Three real states, not two — "couldn't verify yet" (`pending`, genuinely
- * transient: indexing lag right after creation, or a Koios hiccup) and
+ * transient: indexing lag right after creation, or a provider hiccup) and
  * "verified, but no UTxO left at the stream's address" (`spent`, meaning
  * fully claimed or recovered — permanent, can never become "ok" again)
  * used to both collapse into one `"unavailable"` status. That bug made a
@@ -35,15 +35,10 @@ export type CanonicalStream =
 
 /**
  * Every unit `fetchCollectionAssets(h)` returns already belongs to policy
- * `h` (that's what was queried) — but Mesh's `KoiosProvider` builds `unit`
- * as `asset.policy_id + asset.asset_name`, and Koios's `policy_asset_info`
- * doesn't repeat the policy id per row (redundant, since it's the query
- * param), so `unit` actually comes back as `"undefined" + sid`, not
- * `h + sid` (confirmed directly against the live response). Taking the
- * last 56 hex chars (a sid is always 28 bytes) sidesteps that bug — safe
- * here specifically because every entry is already policy-scoped by the
- * query itself, unlike a wallet's mixed-bag balance (see
- * `sidsFromWalletUnits` below).
+ * `h` (that's what was queried), so the last 56 hex chars (a sid is always
+ * 28 bytes) reliably extracts the sid regardless of whether `unit` is
+ * well-formed `policyId + assetName` — correct either way, since a policy
+ * id is also always 56 hex chars.
  */
 export function sidsFromCollectionUnits(units: string[]): string[] {
   return units.filter((u) => u.length >= 56).map((u) => u.slice(-56));
@@ -51,10 +46,8 @@ export function sidsFromCollectionUnits(units: string[]): string[] {
 
 /**
  * A wallet's `getBalance()` can hold any token, not just Trickle receipts —
- * unlike the collection case above, a real prefix check is required here.
- * CIP-30 wallets return correctly-formed `policyId + assetName` units (the
- * Koios bug above is specific to `KoiosProvider.fetchCollectionAssets`),
- * so `startsWith(h)` is reliable for this source.
+ * unlike the collection case above, a real prefix check is required here,
+ * since other policies' units could coincidentally be the same length.
  */
 export function sidsFromWalletUnits(units: string[]): string[] {
   const h = trickleScriptHash();
@@ -64,12 +57,49 @@ export function sidsFromWalletUnits(units: string[]): string[] {
 }
 
 export const queryKeys = {
-  canonicalStream: (sid: string, networkId: 0 | 1) => ["canonicalStream", networkId, sid] as const,
   canonicalStreamsBulk: (sids: string[], networkId: 0 | 1) =>
     ["canonicalStreamsBulk", networkId, [...sids].sort().join(",")] as const,
   myStreamSids: (networkId: 0 | 1) => ["myStreamSids", networkId] as const,
   claimableReceiptUnits: (address: string, networkId: 0 | 1) => ["claimableReceiptUnits", networkId, address] as const,
+  claimHistory: (sid: string, networkId: 0 | 1) => ["claimHistory", networkId, sid] as const,
 };
+
+export type BlockfrostRest = { baseUrl: string; headers: Record<string, string> };
+
+async function blockfrostGet(rest: BlockfrostRest, path: string): Promise<unknown> {
+  const res = await fetch(`${rest.baseUrl}${path}`, { headers: rest.headers });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Blockfrost ${path} returned HTTP ${res.status}`);
+  return res.json();
+}
+
+/**
+ * Every transaction that ever moved a given sid's receipt, oldest first,
+ * with the mint (its first transaction) dropped — so this is purely the
+ * "what happened to this receipt after it was created" list: transfers,
+ * partial claims, and the final claim/recovery that spends the vesting
+ * UTxO. The receipt-holder's localStorage pending log only remembers a
+ * claim for 10 minutes (it's meant as instant feedback right after
+ * submitting, not a permanent record) — this is the chain-sourced,
+ * permanent equivalent, which is what "keep the full list of previous
+ * claims on screen" needs.
+ */
+export async function fetchClaimHistory(rest: BlockfrostRest, sid: string): Promise<{ txHash: string; blockTime: number }[]> {
+  const h = trickleScriptHash();
+  const rows = (await blockfrostGet(rest, `/assets/${h}${sid}/transactions`)) as
+    | { tx_hash: string; block_time: number }[]
+    | null;
+  return [...(rows ?? [])]
+    .sort((a, b) => a.block_time - b.block_time)
+    .slice(1)
+    .map((r) => ({ txHash: r.tx_hash, blockTime: r.block_time }));
+}
+
+export const claimHistoryQueryOptions = (rest: BlockfrostRest, sid: string, networkId: 0 | 1) => ({
+  queryKey: queryKeys.claimHistory(sid, networkId),
+  queryFn: () => throughBreaker(() => fetchClaimHistory(rest, sid)),
+  staleTime: 15_000,
+});
 
 /** Every sid ever minted under Trickle's policy (candidates for "my streams" — filtered by locker afterward). */
 export const myStreamSidsQueryOptions = (provider: AppProvider, networkId: 0 | 1) => ({
@@ -104,24 +134,131 @@ export const claimableReceiptUnitsQueryOptions = (
  * Mesh's CBOR/plutus-data handling (`@meshsdk/core-cst`, underpinned by
  * `@harmoniclabs/cbor`) isn't safe for two calls to be in flight at once in
  * the browser — confirmed directly: the same 9 real datums always decode
- * fine sequentially in Node, but `useQueries` running them in parallel in
- * the browser throws `CborContentException: Unexpected end of buffer`
- * partway through. It's not our own `decodeVestingDatum` call that's
- * unsafe — the provider's own `fetchAddressUTxOs` already parses each
- * UTxO's inline datum internally, so the hazard is inside Mesh's library
- * code, invoked by every concurrent fetch. (Consistent with the
- * module-init-ordering issue already known to affect this same library's
- * production build.) A tiny FIFO queue serializes the entire per-sid
- * fetch+parse pipeline — not just the decode line — keeping the caching
- * win (staleTime: Infinity means this cost is paid once per sid, ever)
- * while sacrificing true network-level parallelism for correctness.
+ * fine sequentially in Node, but running them in parallel in the browser
+ * throws `CborContentException: Unexpected end of buffer` partway through.
+ * Pure parsing, microseconds each — a tiny FIFO queue serializes just the
+ * decode calls, which costs nothing next to the network round-trips.
  */
+let fetchQueue: Promise<unknown> = Promise.resolve();
+function serialized<T>(fn: () => T | Promise<T>): Promise<T> {
+  const result = fetchQueue.then(fn);
+  fetchQueue = result.catch(() => undefined);
+  return result;
+}
+
+/**
+ * Builds the canonical status for every sid in one pass, using Blockfrost's
+ * REST shapes directly (no bulk-array endpoint, but each call is
+ * independent so they all run in parallel — not the N serialized
+ * round-trips a naive sequential per-sid loop would cost):
+ *
+ * 1. `/assets/{asset}` — gives `initial_mint_tx_hash` directly per sid, no
+ *    "most recent vs first" ambiguity.
+ * 2. `/txs/{hash}/utxos` — once per *unique* mint tx (several sids can
+ *    share a batch-minted tx) — gives each output's `address` and
+ *    `inline_datum` embedded directly, no separate datum-hash round trip.
+ * 3. `/addresses/{address}/utxos` — the stream address's current UTxOs,
+ *    `inline_datum` embedded directly per UTxO.
+ *
+ * A sid is `"ok"` if its canonical (mint-tx) datum bytes still match a
+ * live UTxO at its address; `"spent"` if the canonical datum resolved but
+ * no matching UTxO remains (fully claimed/recovered); `"pending"` if the
+ * mint tx or its datum couldn't be resolved yet (indexing lag).
+ */
+export async function fetchCanonicalStreamsBulk(
+  rest: BlockfrostRest,
+  sids: string[],
+  networkId: 0 | 1,
+): Promise<CanonicalStream[]> {
+  if (sids.length === 0) return [];
+  const h = trickleScriptHash();
+  const addresses = sids.map((sid) => streamAddress(sid, networkId));
+
+  const assetInfos = await Promise.all(
+    sids.map((sid) =>
+      throughBreaker(() => blockfrostGet(rest, `/assets/${h}${sid}`)) as Promise<
+        { initial_mint_tx_hash?: string } | null
+      >,
+    ),
+  );
+
+  const mintTxHashes = [...new Set(assetInfos.map((a) => a?.initial_mint_tx_hash).filter((v): v is string => !!v))];
+  const mintTxUtxosEntries = await Promise.all(
+    mintTxHashes.map(async (tx) => {
+      const data = (await throughBreaker(() => blockfrostGet(rest, `/txs/${tx}/utxos`))) as {
+        outputs: { address: string; inline_datum?: string | null }[];
+      } | null;
+      return [tx, data] as const;
+    }),
+  );
+  const mintTxUtxosByHash = new Map(mintTxUtxosEntries);
+
+  const canonicalBySid = new Map<string, string>();
+  for (let i = 0; i < sids.length; i++) {
+    const mintTx = assetInfos[i]?.initial_mint_tx_hash;
+    const utxos = mintTx ? mintTxUtxosByHash.get(mintTx) : undefined;
+    const match = utxos?.outputs.find((o) => o.address === addresses[i]);
+    if (match?.inline_datum) canonicalBySid.set(sids[i]!, match.inline_datum);
+  }
+
+  const addressUtxos = await Promise.all(
+    addresses.map((addr) =>
+      throughBreaker(() => blockfrostGet(rest, `/addresses/${addr}/utxos`)) as Promise<
+        { tx_hash: string; output_index: number; amount: { unit: string; quantity: string }[]; inline_datum?: string | null }[] | null
+      >,
+    ),
+  );
+
+  return Promise.all(
+    sids.map(async (sid, i) => {
+      const canonicalDatumCbor = canonicalBySid.get(sid);
+      if (!canonicalDatumCbor) return { status: "pending", sid } as const;
+
+      const utxos = addressUtxos[i] ?? [];
+      const authentic = utxos.find((u) => u.inline_datum === canonicalDatumCbor);
+      if (!authentic) return { status: "spent", sid } as const;
+
+      const datum = await serialized(() => decodeVestingDatum(canonicalDatumCbor));
+      const vestingUtxo: UTxO = {
+        input: { txHash: authentic.tx_hash, outputIndex: authentic.output_index },
+        output: {
+          address: addresses[i]!,
+          amount: authentic.amount,
+          plutusData: canonicalDatumCbor,
+        },
+      };
+      return { status: "ok", sid, datum, vestingUtxo } as const;
+    }),
+  );
+}
+
+type BulkQueryLike = { state: { data?: CanonicalStream[]; dataUpdateCount: number } };
+
+/**
+ * The screens' main entry point — one query for the whole sid list instead
+ * of one `useQuery` per sid. Re-fetches (and its own backoff) apply to the
+ * whole batch if *any* sid in it is still "pending"; once every sid in a
+ * given list is settled (`ok`/`spent`) it stops polling.
+ */
+export const canonicalStreamsBulkQueryOptions = (
+  rest: BlockfrostRest,
+  sids: string[],
+  networkId: 0 | 1,
+) => ({
+  queryKey: queryKeys.canonicalStreamsBulk(sids, networkId),
+  queryFn: () => fetchCanonicalStreamsBulk(rest, sids, networkId),
+  staleTime: (query: BulkQueryLike) =>
+    query.state.data?.some((d) => d.status === "pending") ? LIVE_REFETCH_INTERVAL : CANONICAL_STALE_TIME,
+  refetchInterval: (query: BulkQueryLike) =>
+    query.state.data?.some((d) => d.status === "pending") ? pendingBackoffMs(query.state.dataUpdateCount) : false,
+});
+
 /**
  * Retries only the network-dependent build step (protocol params, UTxO
  * fetches) of a transaction, never the signing/submission that follows —
- * so a transient Koios hiccup (confirmed to happen under load today)
- * retries transparently instead of surfacing a raw error, without ever
- * risking a second wallet-signature prompt for one logical attempt.
+ * so a transient provider hiccup retries transparently instead of
+ * surfacing a raw error, without ever risking a second wallet-signature
+ * prompt for one logical attempt.
  */
 export async function retryBuild<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
   let lastError: unknown;
@@ -136,195 +273,6 @@ export async function retryBuild<T>(fn: () => Promise<T>, attempts = 3): Promise
   throw lastError;
 }
 
-let fetchQueue: Promise<unknown> = Promise.resolve();
-function serialized<T>(fn: () => T | Promise<T>): Promise<T> {
-  const result = fetchQueue.then(fn);
-  fetchQueue = result.catch(() => undefined);
-  return result;
-}
-
-/** The single-sid building block every list query fans out into. */
-export async function fetchCanonicalStream(
-  fetcher: Pick<IFetcher, "fetchAddressUTxOs">,
-  koiosBaseUrl: string,
-  sid: string,
-  networkId: 0 | 1,
-): Promise<CanonicalStream> {
-  return serialized(() =>
-    throughBreaker(async () => {
-      const result = await authenticStreamUtxos(fetcher, koiosBaseUrl, sid, networkId);
-      if (result.status !== "ok") return { status: "pending", sid };
-      if (result.utxos.length === 0) return { status: "spent", sid };
-      const datum = decodeVestingDatum(result.canonicalDatumCbor);
-      return { status: "ok", sid, datum, vestingUtxo: result.utxos[0]! };
-    }),
-  );
-}
-
-/**
- * The per-sid path used to cost 3 Koios REST calls + 1 Mesh provider call,
- * repeated once per sid and all serialized to avoid the CBOR concurrency
- * hazard — confirmed directly: with a dozen real sids, a full load took
- * close to a minute, the network calls themselves being the slow part
- * *inside* the serialized section. Two fixes, together:
- *
- * 1. Koios's `asset_info`/`tx_info`/`datum_info` already accept *arrays*
- *    (see `fetchCanonicalDatum`, which already passes single-element
- *    arrays) — this does the metadata lookup for every sid in 3 bulk calls
- *    total instead of `3 * sids.length`.
- * 2. The remaining per-sid step doesn't need Mesh's `fetchAddressUTxOs` at
- *    all: Koios's own `address_info` returns each UTxO's
- *    `inline_datum.bytes` directly (confirmed directly against a real
- *    stream address), and — like the other three endpoints — takes
- *    *multiple* addresses in one call. Reading it raw (same pattern
- *    `fetchCanonicalDatum` already uses for the other three calls) means
- *    this step is a single bulk network call too, and never touches Mesh's
- *    CBOR-unsafe parsing at all, so it needs no serialization.
- *
- * Only `decodeVestingDatum` itself turns out to still be unsafe to call
- * concurrently (confirmed directly: even in isolation from any network
- * call, two simultaneous calls can throw) — but it's pure parsing of a few
- * hundred bytes, microseconds each, nothing like the ~1.4s per network
- * round-trip this used to serialize. One bulk address lookup plus a
- * negligible serialized parse per sid, instead of N serialized network
- * calls — confirmed directly: ~1.5s total for 12 real sids, down from
- * ~16.7s with the bulk-metadata-only version and ~60s before that.
- */
-export async function fetchCanonicalStreamsBulk(
-  _fetcher: Pick<IFetcher, "fetchAddressUTxOs">,
-  koiosBaseUrl: string,
-  sids: string[],
-  networkId: 0 | 1,
-): Promise<CanonicalStream[]> {
-  if (sids.length === 0) return [];
-  const h = trickleScriptHash();
-
-  async function koiosPost(path: string, body: unknown): Promise<unknown> {
-    const res = await fetch(`${koiosBaseUrl}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) throw new Error(`Koios ${path} returned HTTP ${res.status}`);
-    return res.json();
-  }
-
-  const addresses = sids.map((sid) => streamAddress(sid, networkId));
-
-  const [assetInfo, addressInfo] = await Promise.all([
-    throughBreaker(() => koiosPost("/asset_info", { _asset_list: sids.map((sid) => [h, sid]) })) as Promise<
-      { asset_name?: string; minting_tx_hash?: string }[]
-    >,
-    throughBreaker(() => koiosPost("/address_info", { _addresses: addresses })) as Promise<
-      {
-        address: string;
-        utxo_set?: { inline_datum?: { bytes?: string } | null; value: string; tx_hash: string; tx_index: number; asset_list?: { policy_id: string; asset_name: string; quantity: string }[] }[];
-      }[]
-    >,
-  ]);
-  const mintTxBySid = new Map(assetInfo.map((a) => [a.asset_name, a.minting_tx_hash]));
-  const addressInfoBySid = new Map(sids.map((sid, i) => [sid, addressInfo.find((a) => a.address === addresses[i])]));
-
-  const mintTxHashes = [...new Set([...mintTxBySid.values()].filter((v): v is string => !!v))];
-  const txInfo =
-    mintTxHashes.length > 0
-      ? ((await throughBreaker(() => koiosPost("/tx_info", { _tx_hashes: mintTxHashes }))) as {
-          tx_hash: string;
-          outputs?: { payment_addr?: { bech32?: string }; datum_hash?: string | null }[];
-        }[])
-      : [];
-  const txBySid = new Map(txInfo.map((t) => [t.tx_hash, t]));
-
-  const datumHashBySid = new Map<string, string>();
-  for (let i = 0; i < sids.length; i++) {
-    const sid = sids[i]!;
-    const mintTxHash = mintTxBySid.get(sid);
-    const tx = mintTxHash ? txBySid.get(mintTxHash) : undefined;
-    const match = tx?.outputs?.find((o) => o.payment_addr?.bech32 === addresses[i]);
-    if (match?.datum_hash) datumHashBySid.set(sid, match.datum_hash);
-  }
-
-  const datumHashes = [...new Set(datumHashBySid.values())];
-  const datumInfo =
-    datumHashes.length > 0
-      ? ((await throughBreaker(() => koiosPost("/datum_info", { _datum_hashes: datumHashes }))) as {
-          datum_hash: string;
-          bytes?: string;
-        }[])
-      : [];
-  const datumBytesByHash = new Map(datumInfo.map((d) => [d.datum_hash, d.bytes]));
-
-  return Promise.all(
-    sids.map(async (sid, i) => {
-      const datumHash = datumHashBySid.get(sid);
-      const canonicalDatumCbor = datumHash ? datumBytesByHash.get(datumHash) : undefined;
-      if (!canonicalDatumCbor) return { status: "pending", sid } as const;
-
-      const utxoSet = addressInfoBySid.get(sid)?.utxo_set ?? [];
-      const authentic = utxoSet.find((u) => u.inline_datum?.bytes === canonicalDatumCbor);
-      if (!authentic) return { status: "spent", sid } as const;
-
-      const datum = await serialized(() => decodeVestingDatum(canonicalDatumCbor));
-      const vestingUtxo: UTxO = {
-        input: { txHash: authentic.tx_hash, outputIndex: authentic.tx_index },
-        output: {
-          address: addresses[i]!,
-          amount: [
-            { unit: "lovelace", quantity: authentic.value },
-            ...(authentic.asset_list ?? []).map((a) => ({ unit: a.policy_id + a.asset_name, quantity: a.quantity })),
-          ],
-          plutusData: canonicalDatumCbor,
-        },
-      };
-      return { status: "ok", sid, datum, vestingUtxo } as const;
-    }),
-  );
-}
-
-type QueryLike = { state: { data?: CanonicalStream; dataUpdateCount: number } };
-
-export const canonicalStreamQueryOptions = (
-  fetcher: Pick<IFetcher, "fetchAddressUTxOs">,
-  koiosBaseUrl: string,
-  sid: string,
-  networkId: 0 | 1,
-) => ({
-  queryKey: queryKeys.canonicalStream(sid, networkId),
-  queryFn: () => fetchCanonicalStream(fetcher, koiosBaseUrl, sid, networkId),
-  // "ok" (live stream) and "spent" (fully claimed/recovered) are both
-  // chain-confirmed and terminal-for-now — cache permanently, no polling.
-  // Only "pending" (couldn't verify yet) keeps retrying, with capped
-  // backoff instead of a flat interval forever (pendingBackoffMs stops
-  // after a few attempts rather than polling indefinitely for something
-  // that may never resolve).
-  staleTime: (query: QueryLike) => (query.state.data?.status === "pending" ? LIVE_REFETCH_INTERVAL : CANONICAL_STALE_TIME),
-  refetchInterval: (query: QueryLike) =>
-    query.state.data?.status === "pending" ? pendingBackoffMs(query.state.dataUpdateCount) : false,
-});
-
-type BulkQueryLike = { state: { data?: CanonicalStream[]; dataUpdateCount: number } };
-
-/**
- * The screens' main entry point — one query for the whole sid list instead
- * of one `useQuery` per sid, using the bulk Koios calls above. Re-fetches
- * (and its own backoff) apply to the whole batch if *any* sid in it is
- * still "pending"; once every sid in a given list is settled (`ok`/`spent`)
- * it stops polling, same intent as the single-sid version.
- */
-export const canonicalStreamsBulkQueryOptions = (
-  fetcher: Pick<IFetcher, "fetchAddressUTxOs">,
-  koiosBaseUrl: string,
-  sids: string[],
-  networkId: 0 | 1,
-) => ({
-  queryKey: queryKeys.canonicalStreamsBulk(sids, networkId),
-  queryFn: () => fetchCanonicalStreamsBulk(fetcher, koiosBaseUrl, sids, networkId),
-  staleTime: (query: BulkQueryLike) =>
-    query.state.data?.some((d) => d.status === "pending") ? LIVE_REFETCH_INTERVAL : CANONICAL_STALE_TIME,
-  refetchInterval: (query: BulkQueryLike) =>
-    query.state.data?.some((d) => d.status === "pending") ? pendingBackoffMs(query.state.dataUpdateCount) : false,
-});
-
 /**
  * Pull everything this wallet needs across every screen the moment it
  * connects — not lazily, only once the matching tab happens to mount —
@@ -338,16 +286,14 @@ export async function prefetchWalletData(
   provider: AppProvider,
   wallet: BrowserWallet,
   address: string,
-  koiosBaseUrl: string | undefined,
+  rest: BlockfrostRest,
   networkId: 0 | 1,
 ): Promise<void> {
-  if (!koiosBaseUrl) return;
-
   const [mySids, claimableSids] = await Promise.all([
     queryClient.fetchQuery(myStreamSidsQueryOptions(provider, networkId)),
     queryClient.fetchQuery(claimableReceiptUnitsQueryOptions(() => wallet.getBalance(), address, networkId)),
   ]);
 
   const allSids = [...new Set([...mySids, ...claimableSids])];
-  await queryClient.prefetchQuery(canonicalStreamsBulkQueryOptions(provider, koiosBaseUrl, allSids, networkId));
+  await queryClient.prefetchQuery(canonicalStreamsBulkQueryOptions(rest, allSids, networkId));
 }

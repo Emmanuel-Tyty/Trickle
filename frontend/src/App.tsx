@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
-import { createAppProvider, koiosBaseUrl, NETWORK_ID } from "./config.js";
+import { blockfrostRest, createAppProvider, NETWORK_ID } from "./config.js";
 import { prefetchWalletData } from "./queries.js";
 import { ClaimScreen } from "./screens/ClaimScreen.js";
 import { CreateScreen } from "./screens/CreateScreen.js";
@@ -28,8 +28,7 @@ export default function App() {
   // things live from here on; this just gets the first round going early.
   useEffect(() => {
     if (!wallet.wallet || !wallet.address) return;
-    const base = koiosBaseUrl();
-    void prefetchWalletData(queryClient, createAppProvider(), wallet.wallet, wallet.address, base, NETWORK_ID);
+    void prefetchWalletData(queryClient, createAppProvider(), wallet.wallet, wallet.address, blockfrostRest(), NETWORK_ID);
   }, [wallet.wallet, wallet.address, queryClient]);
 
   return (

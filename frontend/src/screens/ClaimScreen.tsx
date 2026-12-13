@@ -4,14 +4,44 @@ import { deserializeAddress, TxBuilder } from "@meshsdk/core";
 import { slotStart, vestedQuantity } from "@contracts-library/meshjs";
 import { claimStreamParts, trickleScriptHash } from "trickle-off-chain";
 
-import { createAppProvider, explorerTxUrl, koiosBaseUrl, NETWORK, NETWORK_ID } from "../config.js";
+import { blockfrostRest, createAppProvider, explorerTxUrl, NETWORK, NETWORK_ID } from "../config.js";
+import type { BlockfrostRest } from "../queries.js";
 import { resolveClaimNetwork } from "../network.js";
 import { DataStatusBanner } from "../DataStatusBanner.js";
 import { activePending, recordPending } from "../pendingActions.js";
-import { canonicalStreamsBulkQueryOptions, claimableReceiptUnitsQueryOptions, queryKeys, retryBuild } from "../queries.js";
+import {
+  canonicalStreamsBulkQueryOptions,
+  claimableReceiptUnitsQueryOptions,
+  claimHistoryQueryOptions,
+  queryKeys,
+  retryBuild,
+} from "../queries.js";
 import type { WalletState } from "../wallet.js";
 
 type RowStatus = "idle" | "claiming" | "claimed" | "error";
+
+/** Permanent, chain-sourced record of every past claim on this receipt — unlike the 10-minute pending log, this survives reloads and never forgets. */
+function ClaimHistory({ sid, rest, networkId }: { sid: string; rest: BlockfrostRest; networkId: 0 | 1 }) {
+  const { data, isLoading, isError } = useQuery(claimHistoryQueryOptions(rest, sid, networkId));
+  if (isLoading) return <p className="mt-3 text-xs text-text-muted">Checking for previous claims…</p>;
+  if (isError) return null;
+  if (!data || data.length === 0) return null;
+  return (
+    <div className="mt-3">
+      <p className="text-xs font-medium text-text-muted">Previous claims ({data.length})</p>
+      <ul className="mt-1 flex flex-col gap-1">
+        {data.map((c) => (
+          <li key={c.txHash} className="flex items-baseline justify-between gap-2 text-xs text-text-muted">
+            <span>{new Date(c.blockTime * 1000).toLocaleString()}</span>
+            <a href={explorerTxUrl(c.txHash)} target="_blank" rel="noreferrer" className="underline">
+              {c.txHash.slice(0, 12)}…
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 function formatAda(lovelace: bigint): string {
   return (Number(lovelace) / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -38,18 +68,18 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
   }, []);
 
   const provider = createAppProvider();
-  const base = koiosBaseUrl();
+  const rest = blockfrostRest();
   const myPkh = wallet.address ? deserializeAddress(wallet.address).pubKeyHash : undefined;
   const recentlyClaimed = myPkh ? activePending(myPkh).filter((a) => a.kind === "claim") : [];
 
   const unitsQuery = useQuery({
     ...claimableReceiptUnitsQueryOptions(() => wallet.wallet!.getBalance(), wallet.address ?? "", NETWORK_ID),
-    enabled: !!wallet.wallet && !!wallet.address && !!base,
+    enabled: !!wallet.wallet && !!wallet.address,
   });
 
   const canonicalQuery = useQuery({
-    ...canonicalStreamsBulkQueryOptions(provider, base ?? "", unitsQuery.data ?? [], NETWORK_ID),
-    enabled: !!base && !!unitsQuery.data,
+    ...canonicalStreamsBulkQueryOptions(rest, unitsQuery.data ?? [], NETWORK_ID),
+    enabled: !!unitsQuery.data,
   });
   const canonicalResults = canonicalQuery.data ?? [];
 
@@ -95,6 +125,7 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
       setRowStatus((s) => ({ ...s, [sid]: { status: "claimed", txHash } }));
       if (myPkh) recordPending(myPkh, { kind: "claim", sid, txHash, submittedAt: Date.now() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.canonicalStreamsBulk(unitsQuery.data ?? [], NETWORK_ID) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.claimHistory(sid, NETWORK_ID) });
     },
     onError: (e, stream) =>
       setRowStatus((s) => ({
@@ -224,6 +255,7 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
                   <p className="text-sm text-danger">{rowStatus[stream.sid]?.message}</p>
                 )}
               </div>
+              <ClaimHistory sid={stream.sid} rest={rest} networkId={NETWORK_ID} />
             </li>
           );
         })}
