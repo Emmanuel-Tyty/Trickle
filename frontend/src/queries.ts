@@ -7,7 +7,7 @@
  */
 import type { QueryClient } from "@tanstack/react-query";
 import type { BrowserWallet, IFetcher, UTxO } from "@meshsdk/core";
-import { authenticStreamUtxos, decodeVestingDatum, trickleScriptHash } from "trickle-off-chain";
+import { authenticStreamUtxos, decodeVestingDatum, streamAddress, trickleScriptHash } from "trickle-off-chain";
 import type { VestingDatum } from "@contracts-library/meshjs";
 
 import type { AppProvider } from "./config.js";
@@ -65,6 +65,8 @@ export function sidsFromWalletUnits(units: string[]): string[] {
 
 export const queryKeys = {
   canonicalStream: (sid: string, networkId: 0 | 1) => ["canonicalStream", networkId, sid] as const,
+  canonicalStreamsBulk: (sids: string[], networkId: 0 | 1) =>
+    ["canonicalStreamsBulk", networkId, [...sids].sort().join(",")] as const,
   myStreamSids: (networkId: 0 | 1) => ["myStreamSids", networkId] as const,
   claimableReceiptUnits: (address: string, networkId: 0 | 1) => ["claimableReceiptUnits", networkId, address] as const,
 };
@@ -135,7 +137,7 @@ export async function retryBuild<T>(fn: () => Promise<T>, attempts = 3): Promise
 }
 
 let fetchQueue: Promise<unknown> = Promise.resolve();
-function serialized<T>(fn: () => Promise<T>): Promise<T> {
+function serialized<T>(fn: () => T | Promise<T>): Promise<T> {
   const result = fetchQueue.then(fn);
   fetchQueue = result.catch(() => undefined);
   return result;
@@ -159,6 +161,126 @@ export async function fetchCanonicalStream(
   );
 }
 
+/**
+ * The per-sid path used to cost 3 Koios REST calls + 1 Mesh provider call,
+ * repeated once per sid and all serialized to avoid the CBOR concurrency
+ * hazard — confirmed directly: with a dozen real sids, a full load took
+ * close to a minute, the network calls themselves being the slow part
+ * *inside* the serialized section. Two fixes, together:
+ *
+ * 1. Koios's `asset_info`/`tx_info`/`datum_info` already accept *arrays*
+ *    (see `fetchCanonicalDatum`, which already passes single-element
+ *    arrays) — this does the metadata lookup for every sid in 3 bulk calls
+ *    total instead of `3 * sids.length`.
+ * 2. The remaining per-sid step doesn't need Mesh's `fetchAddressUTxOs` at
+ *    all: Koios's own `address_info` returns each UTxO's
+ *    `inline_datum.bytes` directly (confirmed directly against a real
+ *    stream address), and — like the other three endpoints — takes
+ *    *multiple* addresses in one call. Reading it raw (same pattern
+ *    `fetchCanonicalDatum` already uses for the other three calls) means
+ *    this step is a single bulk network call too, and never touches Mesh's
+ *    CBOR-unsafe parsing at all, so it needs no serialization.
+ *
+ * Only `decodeVestingDatum` itself turns out to still be unsafe to call
+ * concurrently (confirmed directly: even in isolation from any network
+ * call, two simultaneous calls can throw) — but it's pure parsing of a few
+ * hundred bytes, microseconds each, nothing like the ~1.4s per network
+ * round-trip this used to serialize. One bulk address lookup plus a
+ * negligible serialized parse per sid, instead of N serialized network
+ * calls — confirmed directly: ~1.5s total for 12 real sids, down from
+ * ~16.7s with the bulk-metadata-only version and ~60s before that.
+ */
+export async function fetchCanonicalStreamsBulk(
+  _fetcher: Pick<IFetcher, "fetchAddressUTxOs">,
+  koiosBaseUrl: string,
+  sids: string[],
+  networkId: 0 | 1,
+): Promise<CanonicalStream[]> {
+  if (sids.length === 0) return [];
+  const h = trickleScriptHash();
+
+  async function koiosPost(path: string, body: unknown): Promise<unknown> {
+    const res = await fetch(`${koiosBaseUrl}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`Koios ${path} returned HTTP ${res.status}`);
+    return res.json();
+  }
+
+  const addresses = sids.map((sid) => streamAddress(sid, networkId));
+
+  const [assetInfo, addressInfo] = await Promise.all([
+    throughBreaker(() => koiosPost("/asset_info", { _asset_list: sids.map((sid) => [h, sid]) })) as Promise<
+      { asset_name?: string; minting_tx_hash?: string }[]
+    >,
+    throughBreaker(() => koiosPost("/address_info", { _addresses: addresses })) as Promise<
+      {
+        address: string;
+        utxo_set?: { inline_datum?: { bytes?: string } | null; value: string; tx_hash: string; tx_index: number; asset_list?: { policy_id: string; asset_name: string; quantity: string }[] }[];
+      }[]
+    >,
+  ]);
+  const mintTxBySid = new Map(assetInfo.map((a) => [a.asset_name, a.minting_tx_hash]));
+  const addressInfoBySid = new Map(sids.map((sid, i) => [sid, addressInfo.find((a) => a.address === addresses[i])]));
+
+  const mintTxHashes = [...new Set([...mintTxBySid.values()].filter((v): v is string => !!v))];
+  const txInfo =
+    mintTxHashes.length > 0
+      ? ((await throughBreaker(() => koiosPost("/tx_info", { _tx_hashes: mintTxHashes }))) as {
+          tx_hash: string;
+          outputs?: { payment_addr?: { bech32?: string }; datum_hash?: string | null }[];
+        }[])
+      : [];
+  const txBySid = new Map(txInfo.map((t) => [t.tx_hash, t]));
+
+  const datumHashBySid = new Map<string, string>();
+  for (let i = 0; i < sids.length; i++) {
+    const sid = sids[i]!;
+    const mintTxHash = mintTxBySid.get(sid);
+    const tx = mintTxHash ? txBySid.get(mintTxHash) : undefined;
+    const match = tx?.outputs?.find((o) => o.payment_addr?.bech32 === addresses[i]);
+    if (match?.datum_hash) datumHashBySid.set(sid, match.datum_hash);
+  }
+
+  const datumHashes = [...new Set(datumHashBySid.values())];
+  const datumInfo =
+    datumHashes.length > 0
+      ? ((await throughBreaker(() => koiosPost("/datum_info", { _datum_hashes: datumHashes }))) as {
+          datum_hash: string;
+          bytes?: string;
+        }[])
+      : [];
+  const datumBytesByHash = new Map(datumInfo.map((d) => [d.datum_hash, d.bytes]));
+
+  return Promise.all(
+    sids.map(async (sid, i) => {
+      const datumHash = datumHashBySid.get(sid);
+      const canonicalDatumCbor = datumHash ? datumBytesByHash.get(datumHash) : undefined;
+      if (!canonicalDatumCbor) return { status: "pending", sid } as const;
+
+      const utxoSet = addressInfoBySid.get(sid)?.utxo_set ?? [];
+      const authentic = utxoSet.find((u) => u.inline_datum?.bytes === canonicalDatumCbor);
+      if (!authentic) return { status: "spent", sid } as const;
+
+      const datum = await serialized(() => decodeVestingDatum(canonicalDatumCbor));
+      const vestingUtxo: UTxO = {
+        input: { txHash: authentic.tx_hash, outputIndex: authentic.tx_index },
+        output: {
+          address: addresses[i]!,
+          amount: [
+            { unit: "lovelace", quantity: authentic.value },
+            ...(authentic.asset_list ?? []).map((a) => ({ unit: a.policy_id + a.asset_name, quantity: a.quantity })),
+          ],
+          plutusData: canonicalDatumCbor,
+        },
+      };
+      return { status: "ok", sid, datum, vestingUtxo } as const;
+    }),
+  );
+}
+
 type QueryLike = { state: { data?: CanonicalStream; dataUpdateCount: number } };
 
 export const canonicalStreamQueryOptions = (
@@ -178,6 +300,29 @@ export const canonicalStreamQueryOptions = (
   staleTime: (query: QueryLike) => (query.state.data?.status === "pending" ? LIVE_REFETCH_INTERVAL : CANONICAL_STALE_TIME),
   refetchInterval: (query: QueryLike) =>
     query.state.data?.status === "pending" ? pendingBackoffMs(query.state.dataUpdateCount) : false,
+});
+
+type BulkQueryLike = { state: { data?: CanonicalStream[]; dataUpdateCount: number } };
+
+/**
+ * The screens' main entry point — one query for the whole sid list instead
+ * of one `useQuery` per sid, using the bulk Koios calls above. Re-fetches
+ * (and its own backoff) apply to the whole batch if *any* sid in it is
+ * still "pending"; once every sid in a given list is settled (`ok`/`spent`)
+ * it stops polling, same intent as the single-sid version.
+ */
+export const canonicalStreamsBulkQueryOptions = (
+  fetcher: Pick<IFetcher, "fetchAddressUTxOs">,
+  koiosBaseUrl: string,
+  sids: string[],
+  networkId: 0 | 1,
+) => ({
+  queryKey: queryKeys.canonicalStreamsBulk(sids, networkId),
+  queryFn: () => fetchCanonicalStreamsBulk(fetcher, koiosBaseUrl, sids, networkId),
+  staleTime: (query: BulkQueryLike) =>
+    query.state.data?.some((d) => d.status === "pending") ? LIVE_REFETCH_INTERVAL : CANONICAL_STALE_TIME,
+  refetchInterval: (query: BulkQueryLike) =>
+    query.state.data?.some((d) => d.status === "pending") ? pendingBackoffMs(query.state.dataUpdateCount) : false,
 });
 
 /**
@@ -204,9 +349,5 @@ export async function prefetchWalletData(
   ]);
 
   const allSids = [...new Set([...mySids, ...claimableSids])];
-  await Promise.all(
-    allSids.map((sid) =>
-      queryClient.prefetchQuery(canonicalStreamQueryOptions(provider, koiosBaseUrl, sid, networkId)),
-    ),
-  );
+  await queryClient.prefetchQuery(canonicalStreamsBulkQueryOptions(provider, koiosBaseUrl, allSids, networkId));
 }

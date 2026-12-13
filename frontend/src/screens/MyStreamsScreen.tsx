@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { deserializeAddress, TxBuilder } from "@meshsdk/core";
 import { slotStart, vestedQuantity } from "@contracts-library/meshjs";
 import { recoverStreamParts } from "trickle-off-chain";
@@ -8,7 +8,7 @@ import { createAppProvider, koiosBaseUrl, NETWORK, NETWORK_ID } from "../config.
 import { resolveClaimNetwork } from "../network.js";
 import { DataStatusBanner } from "../DataStatusBanner.js";
 import { activePending, clearPending, recordPending } from "../pendingActions.js";
-import { canonicalStreamQueryOptions, myStreamSidsQueryOptions, retryBuild } from "../queries.js";
+import { canonicalStreamsBulkQueryOptions, myStreamSidsQueryOptions, queryKeys, retryBuild } from "../queries.js";
 import type { WalletState } from "../wallet.js";
 
 function formatAda(lovelace: bigint): string {
@@ -34,16 +34,14 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
     enabled: !!wallet.address && !!base,
   });
 
-  const canonicalQueries = useQueries({
-    queries: (sidsQuery.data ?? []).map((sid) => ({
-      ...canonicalStreamQueryOptions(provider, base ?? "", sid, NETWORK_ID),
-      enabled: !!base,
-    })),
+  const canonicalQuery = useQuery({
+    ...canonicalStreamsBulkQueryOptions(provider, base ?? "", sidsQuery.data ?? [], NETWORK_ID),
+    enabled: !!base && !!sidsQuery.data,
   });
+  const canonicalResults = canonicalQuery.data ?? [];
 
-  const myStreams = canonicalQueries
-    .map((q) => q.data)
-    .filter((d): d is Extract<NonNullable<typeof d>, { status: "ok" }> => d?.status === "ok")
+  const myStreams = canonicalResults
+    .filter((d): d is Extract<typeof d, { status: "ok" }> => d.status === "ok")
     .filter((d) => d.datum.locker.kind === "key" && d.datum.locker.hash === myPkh)
     .map((d) => ({
       sid: d.sid,
@@ -59,7 +57,7 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
   useEffect(() => {
     if (!myPkh) return;
     for (const sid of confirmedSids) clearPending(myPkh, sid);
-  }, [myPkh, canonicalQueries.length, confirmedSids.size]);
+  }, [myPkh, canonicalResults.length, confirmedSids.size]);
 
   const recover = useMutation({
     mutationFn: async (stream: (typeof myStreams)[number]) => {
@@ -81,7 +79,7 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
     onSuccess: ({ sid }) => {
       setRecovering((s) => ({ ...s, [sid]: "done" }));
       if (myPkh) recordPending(myPkh, { kind: "recover", sid, txHash: "", submittedAt: Date.now() });
-      void queryClient.invalidateQueries({ queryKey: ["canonicalStream", NETWORK_ID, sid] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.canonicalStreamsBulk(sidsQuery.data ?? [], NETWORK_ID) });
     },
     onError: (e, stream) =>
       setRecovering((s) => ({
@@ -90,7 +88,7 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
       })),
   });
 
-  const loading = sidsQuery.isLoading || canonicalQueries.some((q) => q.isLoading);
+  const loading = sidsQuery.isLoading || canonicalQuery.isLoading;
   const error = sidsQuery.error instanceof Error ? sidsQuery.error.message : undefined;
 
   if (!wallet.address) {
@@ -140,7 +138,11 @@ export function MyStreamsScreen({ wallet }: { wallet: WalletState }) {
       <DataStatusBanner />
 
       {loading && myStreams.length === 0 && pending.length === 0 && (
-        <p className="mt-6 text-sm text-text-muted">Looking through every Trickle receipt…</p>
+        <p className="mt-6 text-sm text-text-muted">
+          {sidsQuery.isLoading
+            ? "Finding every Trickle receipt…"
+            : `Checking ${(sidsQuery.data ?? []).length} stream${(sidsQuery.data ?? []).length === 1 ? "" : "s"} on-chain…`}
+        </p>
       )}
       {error && <p className="mt-6 rounded-sm bg-danger px-4 py-3 text-sm text-white">{error}</p>}
       {!loading && !error && myStreams.length === 0 && pending.length === 0 && (

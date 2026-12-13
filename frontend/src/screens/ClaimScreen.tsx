@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { deserializeAddress, TxBuilder } from "@meshsdk/core";
 import { slotStart, vestedQuantity } from "@contracts-library/meshjs";
 import { claimStreamParts, trickleScriptHash } from "trickle-off-chain";
@@ -8,7 +8,7 @@ import { createAppProvider, koiosBaseUrl, NETWORK, NETWORK_ID } from "../config.
 import { resolveClaimNetwork } from "../network.js";
 import { DataStatusBanner } from "../DataStatusBanner.js";
 import { activePending, recordPending } from "../pendingActions.js";
-import { canonicalStreamQueryOptions, claimableReceiptUnitsQueryOptions, retryBuild } from "../queries.js";
+import { canonicalStreamsBulkQueryOptions, claimableReceiptUnitsQueryOptions, queryKeys, retryBuild } from "../queries.js";
 import type { WalletState } from "../wallet.js";
 
 type RowStatus = "idle" | "claiming" | "claimed" | "error";
@@ -47,16 +47,15 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
     enabled: !!wallet.wallet && !!wallet.address && !!base,
   });
 
-  const canonicalQueries = useQueries({
-    queries: (unitsQuery.data ?? []).map((sid) => ({
-      ...canonicalStreamQueryOptions(provider, base ?? "", sid, NETWORK_ID),
-      enabled: !!base,
-    })),
+  const canonicalQuery = useQuery({
+    ...canonicalStreamsBulkQueryOptions(provider, base ?? "", unitsQuery.data ?? [], NETWORK_ID),
+    enabled: !!base && !!unitsQuery.data,
   });
+  const canonicalResults = canonicalQuery.data ?? [];
 
-  const streams = canonicalQueries
-    .map((q) => q.data)
-    .filter((d): d is Extract<NonNullable<typeof d>, { status: "ok" }> => d?.status === "ok");
+  const streams = canonicalResults.filter(
+    (d): d is Extract<typeof d, { status: "ok" }> => d.status === "ok",
+  );
 
   // "spent" (fully claimed/recovered) is the chain-confirmed, permanent
   // record — unlike the local pending log (10-minute TTL, lost on a
@@ -64,9 +63,7 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
   // cached-forever canonical query itself, so it survives all of that. The
   // pending log still carries the tx hash for a little while right after
   // claiming, which this doesn't track long-term, so both are shown.
-  const spentSids = new Set(
-    canonicalQueries.map((q) => q.data).filter((d) => d?.status === "spent").map((d) => d!.sid),
-  );
+  const spentSids = new Set(canonicalResults.filter((d) => d.status === "spent").map((d) => d.sid));
 
   const claim = useMutation({
     mutationFn: async (stream: (typeof streams)[number]) => {
@@ -97,7 +94,7 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
     onSuccess: ({ sid, txHash }) => {
       setRowStatus((s) => ({ ...s, [sid]: { status: "claimed", txHash } }));
       if (myPkh) recordPending(myPkh, { kind: "claim", sid, txHash, submittedAt: Date.now() });
-      void queryClient.invalidateQueries({ queryKey: ["canonicalStream", NETWORK_ID, sid] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.canonicalStreamsBulk(unitsQuery.data ?? [], NETWORK_ID) });
     },
     onError: (e, stream) =>
       setRowStatus((s) => ({
@@ -106,7 +103,7 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
       })),
   });
 
-  const loading = unitsQuery.isLoading || canonicalQueries.some((q) => q.isLoading);
+  const loading = unitsQuery.isLoading || canonicalQuery.isLoading;
   const loadError = unitsQuery.error instanceof Error ? unitsQuery.error.message : undefined;
 
   if (!wallet.address) {
@@ -156,7 +153,11 @@ export function ClaimScreen({ wallet }: { wallet: WalletState }) {
       <DataStatusBanner />
 
       {loading && streams.length === 0 && (
-        <p className="mt-6 text-sm text-text-muted">Looking for receipts…</p>
+        <p className="mt-6 text-sm text-text-muted">
+          {unitsQuery.isLoading
+            ? "Finding receipts in your wallet…"
+            : `Checking ${(unitsQuery.data ?? []).length} receipt${(unitsQuery.data ?? []).length === 1 ? "" : "s"} on-chain…`}
+        </p>
       )}
       {loadError && (
         <p className="mt-6 rounded-[var(--radius-sm)] bg-danger px-4 py-3 text-sm text-white">
